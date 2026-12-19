@@ -28,6 +28,15 @@ export function covers(a, shift, now) {
 
 export const isPresent = a => !!a.checkedInAt && !a.checkedOutAt && !a.noShow;
 
+/** Reasons offered when something comes up. Shown to organizers only, never to other volunteers. */
+export const URGENT_REASONS = ['I am ill', 'Family emergency', 'Transport problem', 'Something else'];
+/** Someone raised an urgent alert for this assignment, so its spot is open again. */
+export const isUrgent = a => !!a.urgentAt;
+/** Shifts that need someone because of an urgent alert: not ended and still short. */
+export function urgentShifts(state, now) {
+  return state.shifts.filter(s => phase(s, now) !== 'ended' && state.assignments.some(a => a.shiftId === s.id && isUrgent(a)) && shiftStatus(s, state.assignments, now).open > 0);
+}
+
 /** When this person should have arrived. Someone called in mid-shift is not late from the start. */
 export const dueAt = (a, shift) => Math.max(shift.start, a.created || 0);
 
@@ -98,9 +107,14 @@ export function buildAlerts(state, now) {
   for (const shift of state.shifts) {
     const st = shiftStatus(shift, state.assignments, now);
     const base = { shiftId: shift.id, postId: shift.postId, postName: post.get(shift.postId)?.name, at: shift.start };
-    if (st.open) out.push({ ...base, key: `gap-${shift.id}`, type: 'gap', level: st.level === 'green' ? 'yellow' : st.level, open: st.open, phase: st.phase });
+    // An urgent alert stands in for the gap it opened, until the spot is filled again or the shift ends.
+    const urgent = st.open && st.phase !== 'ended' ? state.assignments.filter(x => x.shiftId === shift.id && isUrgent(x)) : [];
+    if (st.open && !urgent.length) out.push({ ...base, key: `gap-${shift.id}`, type: 'gap', level: st.level === 'green' ? 'yellow' : st.level, open: st.open, phase: st.phase });
     for (const a of state.assignments.filter(x => x.shiftId === shift.id)) {
       const p = person.get(a.personId);
+      if (urgent.includes(a)) {
+        out.push({ ...base, key: `urgent-${a.id}`, type: 'urgent', level: 'red', assignmentId: a.id, person: p, reason: a.urgentReason, by: a.urgentBy, raisedAt: a.urgentAt, left: !!a.checkedInAt, open: st.open, phase: st.phase });
+      }
       if (isLate(a, shift, now)) {
         out.push({ ...base, key: `late-${a.id}`, type: 'late', level: st.level === 'red' ? 'red' : 'yellow', assignmentId: a.id, person: p, minutes: Math.floor((now - dueAt(a, shift)) / MIN) });
       }
@@ -123,7 +137,8 @@ export function buildAlerts(state, now) {
   }
   const unrated = toRate(state).length;
   if (unrated) out.push({ key: 'rate', type: 'rate', level: 'none', count: unrated, at: Infinity });
-  return out.sort((a, b) => byUrgency(a, b) || a.at - b.at);
+  // Urgent alerts come first: someone has just dropped out and the team has to react.
+  return out.sort((a, b) => (b.type === 'urgent') - (a.type === 'urgent') || byUrgency(a, b) || a.at - b.at);
 }
 
 /**

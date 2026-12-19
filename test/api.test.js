@@ -235,6 +235,56 @@ test('volunteers choose shifts, find a replacement and stay within their rights'
   assert.ok(!JSON.stringify(await st()).includes('"pass"'));
 });
 
+test('when something comes up, the spot opens, organizers are alerted first and another volunteer can step in', async () => {
+  const e3 = (await call('POST', '/api/events', { name: 'Concert', start: now - 2 * HOUR, end: now + 24 * HOUR })).id;
+  const st = () => call('GET', `/api/events/${e3}/state`);
+  const p3 = (await call('POST', `/api/events/${e3}/posts`, { name: 'Bar' })).id;
+  await call('POST', `/api/posts/${p3}/shifts`, { start: now + HOUR, end: now + 4 * HOUR, needed: 1 });    // starts soon
+  await call('POST', `/api/posts/${p3}/shifts`, { start: now - HOUR, end: now + 2 * HOUR, needed: 1 });    // under way
+  const [soon, live] = (await st()).shifts.map(s => s.id), { slug } = (await st()).event;
+  const join = async name => {
+    const x = await call('POST', `/api/public/apply/${slug}`, { name, email: `${name.toLowerCase()}@concert.test` }, true);
+    return { do: (path, b) => call('POST', `/api/public/pass/${x.token}/${path}`, b, true), see: () => call('GET', `/api/public/pass/${x.token}`, null, true) };
+  };
+  const cy = await join('Cy'), di = await join('Di'), ed = await join('Ed');
+  await call('POST', `/api/events/${e3}/review`, { ids: (await st()).people.map(p => p.id), status: 'approved' });
+  assert.equal((await cy.do('take', { shiftId: soon })).code, 200);
+  assert.equal((await di.do('take', { shiftId: live })).code, 200);
+  const mine = async v => (await v.see()).shifts[0].id;
+
+  // Close to the start a quiet cancel is refused: it has to be an alert.
+  assert.equal((await cy.do('cancel', { id: await mine(cy) })).code, 409);
+  assert.equal((await cy.do('urgent', { id: await mine(cy), reason: 'Bored' })).code, 400);
+  const cyId = await mine(cy);
+  assert.equal((await cy.do('urgent', { id: cyId, reason: 'I am ill', note: 'Fever since this morning' })).code, 200);
+  assert.equal((await cy.do('urgent', { id: cyId, reason: 'I am ill' })).code, 409, 'only once');
+  assert.equal((await cy.see()).shifts.length, 0, 'it leaves their list');
+
+  // The organizer called by someone already at work raises it for them; they are checked out at once.
+  const diA = (await st()).assignments.find(a => a.shiftId === live);
+  assert.equal((await call('POST', `/api/assignments/${diA.id}/attendance`, { action: 'in' })).code, 200);
+  assert.equal((await call('POST', `/api/assignments/${diA.id}/urgent`, { reason: 'Family emergency' })).code, 200);
+
+  const s = await st(), { buildAlerts } = await import('../shared/rules.js'), alerts = buildAlerts(s, Date.now());
+  assert.deepEqual(alerts.slice(0, 2).map(a => a.type), ['urgent', 'urgent']);
+  assert.ok(!alerts.some(a => a.type === 'gap'), 'the urgent alert stands in for the gap');
+  assert.equal(alerts.find(a => a.shiftId === soon).reason, 'I am ill: Fever since this morning');
+  assert.ok(alerts.find(a => a.shiftId === live).left);
+  assert.equal(s.assignments.find(a => a.id === diA.id).urgentBy, 'Olga');
+
+  // Other volunteers see which shifts are urgent, but never why.
+  const seen = await ed.see();
+  assert.deepEqual(seen.calendar.filter(x => x.urgent).map(x => x.id).sort(), [soon, live].sort());
+  assert.ok(!JSON.stringify(seen).includes('Fever'));
+  assert.equal((await ed.do('take', { shiftId: soon })).code, 200);
+  assert.ok(!buildAlerts(await st(), Date.now()).some(a => a.shiftId === soon), 'filled again, so the alert is gone');
+  assert.equal((await ed.see()).calendar.find(x => x.id === soon).urgent, false);
+
+  // Raised by mistake: undo puts the person back and takes the alert away.
+  assert.equal((await call('POST', `/api/assignments/${diA.id}/attendance`, { action: 'undo' })).code, 200);
+  assert.ok(!buildAlerts(await st(), Date.now()).some(a => a.type === 'urgent'));
+});
+
 test('rewards follow verified attendance, corrections and privacy', async () => {
   const e3 = (await call('POST', '/api/events', { name: 'Run', start: now - 10 * HOUR, end: now - HOUR })).id;
   const p3 = (await call('POST', `/api/events/${e3}/posts`, { name: 'Finish' })).id;

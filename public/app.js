@@ -1,9 +1,10 @@
 import { $, html, api, clock, day, sameDay, span, when, duration, toInput, fromInput, withTimes, toast, openDialog, ask, onSubmit, drawQr, loadScanner, copy, mark, face, gateArt, passwordField, wirePassword, address, setBase } from './lib.js';
-import { HOUR, MIN, EARLY, LABEL, shiftStatus, postStatus, byUrgency, buildAlerts, checkAssign, candidates, covers, phase, isPresent, isLate, dueAt, assignedHours, relevantAssignment, unclear, toRate } from '/shared/rules.js';
+import { HOUR, MIN, EARLY, LABEL, shiftStatus, postStatus, byUrgency, buildAlerts, checkAssign, candidates, covers, phase, isPresent, isLate, isUrgent, dueAt, assignedHours, relevantAssignment, unclear, toRate } from '/shared/rules.js';
 import { verified } from '/shared/rewards.js';
 import { decode, parseCsv, guessFields, toPeople, FIELDS } from '/shared/csv.js';
 import { applyPage, passPage } from './volunteer.js';
 import { icon } from './icons.js';
+import { urgentDialog } from './urgent.js';
 import { calendar, daySwitch, eventDays, onDay, tile as tileOf } from './calendar.js';
 import { badgeOf, levelCard, medal, star, stats } from './rewards.js';
 
@@ -24,7 +25,7 @@ const MOOD = { here: 'happy', late: 'worried', gone: 'away', left: 'away' };
 const avatar = (name, kind = '') => html`<span class="av ${kind}" aria-hidden="true">${face(name, MOOD[kind])}</span>`;
 /** Each post keeps one colour on every screen. */
 const tile = post => tileOf(post.name, S.ev.posts.findIndex(p => p.id === post.id));
-const kindOf = (a, shift) => (a.noShow ? 'gone' : isPresent(a) ? 'here' : a.checkedOutAt ? 'left' : isLate(a, shift, Date.now()) ? 'late' : 'due');
+const kindOf = (a, shift) => (isUrgent(a) || a.noShow ? 'gone' : isPresent(a) ? 'here' : a.checkedOutAt ? 'left' : isLate(a, shift, Date.now()) ? 'late' : 'due');
 
 /** One face per spot: smiling with a tick = here, plain = expected, worried = late, dashed and empty = open. */
 function spots(shift, st) {
@@ -39,6 +40,7 @@ function spots(shift, st) {
 // ---- people on a shift ----
 function attendance(a, shift) {
   const now = Date.now();
+  if (isUrgent(a)) return { text: a.checkedInAt ? `Had to leave ${clock(a.checkedOutAt)}: ${a.urgentReason}` : `Can't come: ${a.urgentReason}`, cls: 'bad' };
   if (a.noShow) return { text: 'No-show', cls: 'bad' };
   if (a.checkedOutAt) return { text: `Left ${clock(a.checkedOutAt)}`, cls: '' };
   if (a.checkedInAt) return { text: `Here since ${clock(a.checkedInAt)}`, cls: 'ok' };
@@ -50,12 +52,14 @@ function attendance(a, shift) {
 const rateStars = (a, shift) => verified(a, shift) && html`<span class="stars" role="group" aria-label="Stars for this shift">${[1, 2, 3, 4, 5].map(n => html`<button data-act="rate" data-id="${a.id}" data-n="${n}" class="${n <= (a.rating || 0) ? 'on' : ''}" aria-pressed="${a.rating === n}" aria-label="${n} of 5 stars">${star(22)}</button>`)}</span>`;
 function personActions(a, shift) {
   const now = Date.now(), ph = phase(shift, now), b = (act, label, cls = '') => html`<button class="sm ${cls}" data-act="${act}" data-id="${a.id}">${label}</button>`;
-  if (isPresent(a)) return [b('out', 'Check out'), b('undo', 'Undo')];
+  const came = ph !== 'ended' && b('urgent', 'Something came up', 'alarm-soft');
+  if (isPresent(a)) return [b('out', 'Check out'), came, b('undo', 'Undo')];
   const was = ph === 'ended' && b('confirm', 'Was here');
   if (a.checkedOutAt || a.noShow) return [rateStars(a, shift), a.noShow && was, b('undo', 'Undo')];
   return [
     ph !== 'ended' && now >= shift.start - EARLY && b('in', 'Check in', 'primary'),
     ph !== 'ended' && b('replace', 'Replace'),
+    came,
     was,
     ph !== 'upcoming' && b('noshow', 'No-show'),
     ph === 'upcoming' && b('unassign', 'Remove'),
@@ -83,7 +87,6 @@ function dashboard() {
   const open = rows.reduce((t, r) => t + r.open, 0);
   const red = n('red'), yellow = n('yellow');
   const tone = red ? 'red' : yellow ? 'yellow' : n('green') ? 'green' : 'none';
-  const hi = `Hi ${S.user.name.trim().split(/\s+/)[0]}, `;
   const head = red ? `${plural(red, 'post')} ${red === 1 ? 'needs' : 'need'} you now` : yellow ? `${plural(yellow, 'post')} ${yellow === 1 ? 'has' : 'have'} gaps to fill`
     : tone === 'green' ? 'everything is on track' : 'nothing is scheduled yet';
   const live = now >= event.start && now < event.end;
@@ -92,7 +95,7 @@ function dashboard() {
   const shown = S.allAlerts ? alerts : alerts.slice(0, 3);
   return html`
   <section class="hero ${tone}">
-    <div class="say">${face(event.name, { red: 'worried', yellow: 'ok', green: 'happy', none: 'away' }[tone])}<div><p class="when">${time}</p><h1>${hi}${head}</h1></div></div>
+    <div class="say">${face(event.name, { red: 'worried', yellow: 'ok', green: 'happy', none: 'away' }[tone])}<div><p class="when">${time}</p><h1>${head[0].toUpperCase()}${head.slice(1)}</h1></div></div>
     <div class="now-here">${due ? html`<p><b>${here}</b> of ${due} here now</p><div class="meter" aria-hidden="true"><i style="width:${Math.min(100, (here / due) * 100)}%"></i></div>` : html`<p>No shift is running right now</p>`}
       <p>${open ? html`<b>${open}</b> open ${open === 1 ? 'spot' : 'spots'} still to fill` : 'Every spot is filled'}</p></div>
     <ul class="tally">${[['red', 'Critical'], ['yellow', 'At risk'], ['green', 'On track']].map(([l, t]) => html`<li>${icon(SIGN[l], 20)}<b>${n(l)}</b>${t}</li>`)}</ul>
@@ -111,12 +114,13 @@ function alertRow(a) {
     gap: () => ['user-plus', `${a.postName} needs ${plural(a.open, 'more person', 'more people')}`, `${when(shift.start, shift.end)}, ${a.phase === 'live' ? 'under way' : `starts in ${duration(shift.start - Date.now())}`}`, b('shift', a.shiftId, 'Find people', 'primary')],
     late: () => ['clock', `${a.person.name} is ${duration(a.minutes * MIN)} late`, where, [b('replace', a.assignmentId, 'Replace', 'primary'), b('in', a.assignmentId, 'Check in'), tel]],
     cover: () => ['repeat-2', `${a.person.name} wants a replacement`, where, [b('replace', a.assignmentId, 'Replace', 'primary'), tel]],
+    urgent: () => ['octagon-alert', `${a.person.name} ${a.left ? 'had to leave' : 'can\'t come'}: ${a.reason}`, `${where}, ${a.phase === 'live' ? 'under way' : `starts in ${duration(shift.start - Date.now())}`}. ${a.by === a.person.name ? 'Sent by them' : `Raised by ${a.by}`} at ${clock(a.raisedAt)}`, [b('shift', a.shiftId, 'Find people', 'primary'), tel]],
     forgotten: () => ['log-out', `${a.person.name} is still checked in`, `${where} has ended`, b('out', a.assignmentId, 'Check out', 'primary')],
     empty: () => ['calendar-plus', `${a.postName} has no shifts`, 'Nobody can be scheduled there yet', b('new-shift', a.postId, 'Add shifts', 'primary')],
     rate: () => ['star', `${plural(a.count, 'finished shift')} to rate`, 'Stars and hours decide the places in the team', b('rate-all', '', 'Rate', 'primary')],
     pending: () => ['inbox', `${plural(a.count, 'application')} to review`, 'Approved volunteers can be scheduled', b('review-pending', '', 'Review', 'primary')],
   }[a.type]();
-  return html`<li class="alert ${a.level}"><span class="disc">${icon(v[0], 20)}</span><div class="txt"><b>${v[1]}</b><span>${v[2]}</span></div><div class="row">${v[3]}</div></li>`;
+  return html`<li class="alert ${a.level} ${a.type}"><span class="disc">${icon(v[0], 20)}</span><div class="txt"><b>${v[1]}</b><span>${v[2]}</span></div><div class="row">${v[3]}</div></li>`;
 }
 function postCard(r) {
   const { post, focus } = r, open = S.open.has(post.id), now = Date.now(), live = focus?.phase === 'live';
@@ -157,7 +161,7 @@ function schedule() {
     ${S.bench ? html`<aside class="panel bench"><label><span class="sr">Search people</span><span class="search">${icon('search', 18)}<input id="pq" type="search" placeholder="Drag someone in" value="${S.pq}" data-input="pq"></span></label>
       <ul class="plain">${list.map(({ p, h }) => html`<li><button class="chip" draggable="true" data-act="pick" data-id="${p.id}" data-person="${p.id}" aria-pressed="${S.picked === p.id}" title="${h ? `${+h.toFixed(1)} h scheduled` : 'No shifts yet'}">${avatar(p.name)}<b>${p.name}</b>${h ? '' : html`<span>Free</span>`}</button></li>`)}</ul>
       ${list.length ? '' : html`<p class="hint">${S.pq ? 'No match.' : 'No approved volunteers yet.'}</p>`}</aside>` : ''}</div>
-  <ul class="key" aria-hidden="true"><li><i class="av here"></i>Here</li><li><i class="av late"></i>Late</li><li><i class="av open"></i>Free spot</li></ul>`;
+  <ul class="key" aria-hidden="true">${['red', 'yellow', 'green'].map(l => html`<li><span class="sig ${l}">${icon(SIGN[l], 14)}</span>${LABEL[l]}</li>`)}<li class="gap"></li><li><i class="av here"></i>Here</li><li><i class="av late"></i>Late</li><li><i class="av open"></i>Free spot</li></ul>`;
 }
 function calBlock(s, picked, style) {
   const now = Date.now(), st = shiftStatus(s, S.ev.assignments, now), post = postOf(s), ended = st.phase === 'ended';
@@ -166,7 +170,7 @@ function calBlock(s, picked, style) {
   const open = ended ? 0 : st.open, label = `${post.name}, ${when(s.start, s.end)}. ${st.reason}. ${mine.map(({ a, p }) => `${p.name}, ${attendance(a, s).text}`).join('. ')}`;
   return html`<div class="block c${S.ev.posts.indexOf(post) % 6} ${st.level} ${ended ? 'ended' : ''} ${why ? (why.length ? 'no' : 'yes') : ''}" style="${style}" data-shift="${s.id}"><div class="in">
     <button class="hit" data-act="block" data-id="${s.id}" aria-label="${label}" title="${why?.length ? why[0] : `${span(s.start, s.end)}, ${st.reason}`}"></button>
-    <span class="top"><small>${span(s.start, s.end)}</small>${ended ? '' : html`<span class="sig ${st.level}">${icon(SIGN[st.level], 16)}</span>`}</span>
+    <span class="top"><small>${span(s.start, s.end)}</small>${ended ? '' : html`<span class="sig ${st.level}">${icon(SIGN[st.level], 14)}<span class="w">${LABEL[st.level]}</span></span>`}</span>
     <span class="faces">${mine.map(({ a, p }) => html`<span data-act="block" data-id="${s.id}" draggable="${!(a.checkedInAt || a.noShow || ended)}" data-person="${p.id}" data-from="${a.id}" title="${p.name}, ${attendance(a, s).text}">${avatar(p.name, kindOf(a, s))}</span>`)}${Array.from({ length: Math.min(open, 12) }, () => html`<i class="av open">${icon('plus', 15)}</i>`)}</span></div></div>`;
 }
 async function assign(shiftId, personId, extra = {}) {
@@ -496,6 +500,17 @@ const redraw = fn => (id, el) => { fn(id, el); render(); return false; };
 const ACT = {
   rate: async (id, el) => { const a = byId(S.ev.assignments, id), n = +el.dataset.n; await api('POST', `/assignments/${id}/rating`, { stars: a.rating === n ? null : n }); },
   'rate-all': () => { ratePanel(); return false; },
+  urgent: async id => {
+    const a = byId(S.ev.assignments, id), p = byId(S.ev.people, a.personId), first = p.name.split(' ')[0], on = isPresent(a);
+    const ok = await urgentDialog({
+      title: `${p.name} can't ${on ? 'stay' : 'come'}?`,
+      text: `Use this when ${first} tells you something came up. ${on ? `${first} is checked out,` : 'Their spot opens,'} the alert goes to the top of the dashboard and free volunteers are asked to step in.`,
+      submit: 'Raise the alert', send: f => api('POST', `/assignments/${id}/urgent`, f),
+    });
+    if (!ok) return false;
+    heard.add(`urgent-${id}`);
+    toast(`Alert raised. ${first}'s spot is open`);
+  },
   confirm: att('confirm', 'worked this shift, recorded'), in: att('in', 'is checked in'), out: att('out', 'is checked out'), noshow: att('noshow', 'is marked as a no-show'), undo: att('undo', 'is back to the previous status'),
   toggle: redraw(id => { S.open.delete(+id) || S.open.add(+id); }),
   'all-alerts': redraw(() => { S.allAlerts = !S.allAlerts; }),
@@ -692,6 +707,14 @@ function go(view) {
   if (S.view === 'history') loadLog().catch(x => toast(x.message, true));
 }
 let loading = null, again = false;
+/** Says out loud, once, when someone has just dropped out. The alert itself stays on the dashboard until it is solved. */
+const heard = new Set();
+function announceUrgent(quiet = false) {
+  for (const a of buildAlerts(S.ev, Date.now()).filter(x => x.type === 'urgent' && !heard.has(x.key))) {
+    heard.add(a.key);
+    if (!quiet) toast(`Urgent: ${a.person.name} ${a.left ? 'had to leave' : "can't come to"} ${a.postName}. Find someone on the dashboard`, true);
+  }
+}
 function refresh() {
   if (loading) { again = true; return loading; }
   const id = S.ev.event.id;
@@ -702,6 +725,7 @@ function refresh() {
       if (S.ev.event.id === id) S.ev = st;
     } while (again);
   })().finally(() => { loading = null; })).then(() => {
+    announceUrgent();
     render();
     if (S.view === 'history' && S.log.length <= 50) return loadLog();
   });
@@ -709,6 +733,7 @@ function refresh() {
 async function selectEvent(id) {
   const st = await api('GET', `/events/${id}/state`);
   S.ev = st;
+  announceUrgent(true); // what was already there when the event opened is on the dashboard, not news
   S.open.clear(); S.scanned = S.picked = S.day = null; S.hp = '';
   localStorage.setItem('event', id);
   listen(id);
@@ -759,7 +784,7 @@ window.addEventListener('popstate', () => { if (S.ev) start(); });
 
 function accountPage(setup) {
   const scanned = /^\/checkin\/([\w-]+)/.exec(location.pathname)?.[1];
-  app.innerHTML = html`<div class="gate">${gateArt(setup ? 'Every post covered.' : 'Glad you are here.', setup ? 'See who is here, who is late and what needs you next.' : 'One team, every post covered.')}
+  app.innerHTML = html`<div class="gate">${gateArt(setup ? 'Every post covered' : 'One team, every post covered', setup ? 'See who is here, who is late and what needs you next.' : 'Volunteers choose shifts and show their code. Organizers see who is here and what needs them next.')}
     <main class="gate-form"><h1>${setup ? 'Create the first organizer account' : 'Sign in'}</h1>${setup ? html`<p class="lead">You can add more organizers later.</p>` : scanned ? html`<p class="lead">This is a volunteer's check-in code. Organizers sign in here to check them in.</p><a class="btn" href="/pass/${scanned}">This is my own code, open my page</a>` : ''}
     <form>${setup ? html`<label>Your name<input name="name" required maxlength="120" autocomplete="name"></label>` : ''}<label>Email<input name="email" type="email" required autocomplete="username"></label>
     ${passwordField(setup)}
@@ -787,7 +812,7 @@ async function start() {
     try { return await openPass(b); } catch (e) { toast(e.message, true); }
   }
   if (!S.events.length) {
-    app.innerHTML = html`<div class="gate">${gateArt('Every post covered.', 'See who is here, who is late and what needs you next.')}<main class="gate-form"><h1>Welcome, ${S.user.name}</h1><p class="lead">Start by creating your event. Then add posts, shifts and volunteers.</p><button class="primary big" data-act="new-event">${icon('plus')}Create an event</button></main></div>`;
+    app.innerHTML = html`<div class="gate">${gateArt('Every post covered', 'See who is here, who is late and what needs you next.')}<main class="gate-form"><h1>Create your first event</h1><p class="lead">Start by creating your event. Then add posts, shifts and volunteers.</p><button class="primary big" data-act="new-event">${icon('plus')}Create an event</button></main></div>`;
     return;
   }
   const want = a === 'e' ? +b : +localStorage.getItem('event');
