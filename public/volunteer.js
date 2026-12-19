@@ -49,7 +49,6 @@ export async function passPage(token) {
   let p, raw = '', chosenDay = null, onlyFree = false, sheet = null, team = null, scope = 'event';
   const tab = () => { const h = location.hash.slice(1); return TABS[h] || SUB[h] ? h : 'home'; };
   const send = (path, body) => api('POST', `/public/pass/${token}/${path}`, body);
-  const first = () => p.name.split(/\s+/)[0];
   const postAt = id => p.posts.findIndex(x => x.id === id);
   const named = id => html`<span class="named">${tile(p.posts[postAt(id)].name, postAt(id))}${p.posts[postAt(id)].name}</span>`;
 
@@ -83,7 +82,7 @@ export async function passPage(token) {
       const now = Date.now(), next = p.shifts.filter(s => s.end > now && !s.out), n = next[0], help = helpable();
       const free = p.calendar.some(s => view(s).kind === 'free');
       const pick = html`<a class="btn ${n ? '' : 'primary'}" href="#calendar">${icon('calendar-plus', 18)}${free ? 'Choose a shift' : 'Open the calendar'}</a>`;
-      return html`<section class="hero"><div class="say">${face(p.name, 'happy')}<div><p class="when">Hi ${first()}</p><h1>${!n ? 'You have no shifts yet' : n.in ? `You are at ${n.post}` : n.start <= now ? `${n.post} is waiting for you` : `${n.post} in ${duration(n.start - now)}`}</h1></div></div>${pick}</section>
+      return html`<section class="hero"><div class="say">${face(p.name, 'happy')}<div><p class="when">${p.event.name}</p><h1>${!n ? 'You have no shifts yet' : n.in ? `You are at ${n.post}` : n.start <= now ? `${n.post} is waiting for you` : `${n.post} in ${duration(n.start - now)}`}</h1></div></div>${pick}</section>
         ${next.length ? html`<section><h2>My shifts</h2><div class="cards">${next.map(x => html`<article class="panel vcard"><h3 class="named" style="margin:0">${named(x.postId)}</h3><p class="slot">${icon('clock', 16)}${when(x.start, x.end)}</p>${x.location && html`<p class="slot">${icon('map-pin', 16)}${x.location}</p>`}${x.notes && html`<p class="hint">${x.notes}</p>`}${ownState(x)}${ownActions(x)}</article>`)}</div></section>` : ''}
         ${help.length ? html`<section><h2>Can you help someone?</h2><div class="cards">${help.slice(0, 4).map(s => html`<article class="panel vcard"><h3 class="named" style="margin:0">${named(s.postId)}</h3><p class="slot">${icon('clock', 16)}${when(s.start, s.end)}</p><div class="row"><button class="primary" data-do="open" data-id="${s.id}">Take over from ${view(s).swap.name}</button></div></article>`)}</div></section>` : ''}
         ${progressCard()}
@@ -101,8 +100,8 @@ export async function passPage(token) {
       const b = team?.[scope], top = b?.list.slice(0, 3) || [], list = b ? b.list.slice(3) : [], few = all ? list : list.slice(0, 12);
       const who = x => (x.me ? 'You' : x.name);
       return html`<div class="head page" style="margin:0"><h1>Team</h1><div class="seg" role="group" aria-label="Which leaderboard">${[['event', 'This event'], ['all', 'All time']].map(([k, l]) => html`<button data-do="scope" data-id="${k}" aria-pressed="${scope === k}">${l}</button>`)}</div></div>
-        ${!b ? html`<p class="calm">${face(p.name)}Loading…</p>` : html`<h2>${scope === 'event' ? `Leaderboard: ${p.event.name}` : 'Leaderboard: all time'}</h2>
-        <p class="lead">${b.people} ${b.people === 1 ? 'volunteer' : 'volunteers'}${b.shifts ? `, ${b.hours} hours together` : '. The first finished shift takes the top place.'}</p>
+        ${!b ? html`<p class="calm">${face(p.name)}Loading…</p>` : html`<div class="board-head"><h2>${scope === 'event' ? `Leaderboard: ${p.event.name}` : 'Leaderboard: all time'}</h2>
+        <p class="lead">${b.people} ${b.people === 1 ? 'volunteer' : 'volunteers'}${b.shifts ? `, ${b.hours} hours together` : '. The first finished shift takes the top place.'}</p></div>
         <ol class="podium">${[1, 0, 2].map(i => { const x = top[i]; return x ? html`<li class="p${i + 1} ${x.me ? 'me' : ''}"><span class="av">${face(x.name, 'happy')}</span><b>${who(x)}</b><span class="hint">${stars(x.rating)} ${x.hours} h</span><span class="step"><b><span class="sr">Place </span>${x.place}</b><span>${x.points} points</span></span></li>` : html`<li class="p${i + 1}" aria-hidden="true"><i class="av open"></i><span class="hint">Free</span><span class="step"><b>${i + 1}</b></span></li>`; })}</ol>
         ${few.length ? html`<ol class="ranks panel">${few.map(x => html`<li class="${x.me ? 'me' : ''}"><span class="place">${x.place}</span><span class="av">${face(x.name, 'happy')}</span><span class="who col"><b>${who(x)}</b><span class="hint">${stars(x.rating)} ${x.hours} h, ${x.level}</span></span><span class="minis">${x.badges.map(k => medal(k, { size: 34, label: badgeOf(k).name }))}</span><b class="xp">${x.points}<small> points</small></b></li>`)}</ol>${few.length < list.length ? html`<button data-do="everyone">Show all ${b.list.length}</button>` : ''}` : ''}
         ${b.rest.length ? html`<section><h2>${b.shifts ? 'Also on the team' : 'Everyone on the team'}</h2><ul class="crew">${b.rest.map(x => html`<li class="${x.me ? 'me' : ''}"><span class="av">${face(x.name, 'ok')}</span>${who(x)}</li>`)}</ul></section>` : ''}
@@ -117,7 +116,7 @@ export async function passPage(token) {
           ${p.event.selfSignup ? html`<div class="calbar"><button class="tog" data-do="free" aria-pressed="${onlyFree}"><i class="av open" aria-hidden="true"></i>Free for me<b>${good.length}</b></button></div>` : ''}</div>
         <div>${!p.posts.length || !all.length ? html`<p class="calm">${face(p.name)}No shifts are planned for this day yet.</p>` : onlyFree && !good.length ? html`<p class="calm">${face(p.name, 'happy')}Nothing is free for you on this day.</p>`
           : calendar({ event: p.event, key, all, shown, posts: cols, now, block, head: x => html`${tile(x.name, postAt(x.id))}<b>${x.name}</b>` })}
-        <ul class="key" aria-hidden="true"><li><span class="sig mine">${icon('check', 14)}</span>Mine</li>${p.event.selfSignup ? html`<li><i class="av open"></i>Free spot</li><li><span class="sig swap">${icon('repeat-2', 14)}</span>Wants a replacement</li>` : ''}</ul></div>`;
+        <ul class="key" aria-hidden="true"><li><span class="sig mine">${icon('check', 14)}</span>Your shift</li>${p.event.selfSignup ? html`<li><span class="sig free">${icon('plus', 14)}</span>Free spot for you</li><li><span class="sig swap">${icon('repeat-2', 14)}</span>Wants a replacement</li>` : ''}<li><i class="av here"></i>Here</li></ul></div>`;
     },
     code: () => html`<div class="narrowcol"><section class="pass"><div class="pass-who">${face(p.name, 'happy')}<div><h1>${p.name}</h1><p class="hint">${p.event.name}</p></div></div><div id="qr" role="img" aria-label="Your check-in QR code"></div><p><b>Show this code when you arrive</b></p></section></div>`,
     info() {
@@ -142,7 +141,7 @@ export async function passPage(token) {
     const { me, kind } = view(s), x = p.posts[postAt(s.postId)], ended = s.end <= Date.now();
     const says = { mine: 'This is your shift', swap: 'Someone wants a replacement', free: 'Free spot for you', other: s.why || '' }[kind];
     return html`<div class="block c${postAt(s.postId) % 6} ${kind} ${ended ? 'ended' : ''}" style="${style}"><div class="in"><button class="hit" data-do="open" data-id="${s.id}" aria-label="${x.name}, ${when(s.start, s.end)}. ${says}" title="${says}"></button>
-      <span class="top"><small>${span(s.start, s.end)}</small>${kind === 'mine' ? html`<span class="sig mine">${icon('check', 15)}</span>` : kind === 'swap' ? html`<span class="sig swap">${icon('repeat-2', 15)}</span>` : ''}</span>
+      <span class="top"><small>${span(s.start, s.end)}</small>${kind === 'mine' ? html`<span class="sig mine">${icon('check', 14)}<span class="w">Yours</span></span>` : kind === 'swap' ? html`<span class="sig swap">${icon('repeat-2', 14)}<span class="w">Swap</span></span>` : kind === 'free' && !ended ? html`<span class="sig free">${icon('plus', 14)}<span class="w">Free</span></span>` : ''}</span>
       <span class="faces">${s.team.map(m => html`<span class="av ${m.here ? 'here' : ''}" title="${m.me ? 'You' : m.name}">${face(m.name, m.here ? 'happy' : 'ok')}</span>`)}${ended || (!me && s.why) || me ? '' : Array.from({ length: Math.min(s.open, 12) }, () => html`<i class="av open">${icon('plus', 15)}</i>`)}</span></div></div>`;
   }
   function openShift(id) {
@@ -194,7 +193,7 @@ export async function passPage(token) {
     const fresh = got.filter(k => !seen.includes(k));
     localStorage.setItem(key, got.join(','));
     if (!fresh.length) return;
-    openDialog(html`<div class="won"><div class="minis">${fresh.slice(0, 3).map(k => medal(k, { size: fresh.length > 1 ? 84 : 120 }))}</div><h2>${fresh.length > 1 ? `${fresh.length} new badges` : badgeOf(fresh[0]).name}</h2><p>${fresh.length > 1 ? fresh.map(k => badgeOf(k).name).join(', ') : badgeOf(fresh[0]).text}. Thank you.</p><form method="dialog"><button class="primary big" autofocus>Nice</button></form></div>`, { cls: 'small' });
+    openDialog(html`<div class="won"><div class="minis">${fresh.slice(0, 3).map(k => medal(k, { size: fresh.length > 1 ? 84 : 120 }))}</div><h2>${fresh.length > 1 ? `${fresh.length} new badges` : badgeOf(fresh[0]).name}</h2><p>${fresh.length > 1 ? fresh.map(k => badgeOf(k).name).join(', ') : badgeOf(fresh[0]).text}. Thank you.</p><form method="dialog"><button class="primary big" autofocus>Done</button></form></div>`, { cls: 'small' });
   }
   function openBadge(key) {
     const b = p.progress.badges.find(x => x.key === key), x = badgeOf(key), on = p.progress.showcase.includes(key), full = !on && p.progress.showcase.length >= SHOWCASE;

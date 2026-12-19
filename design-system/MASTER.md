@@ -5,7 +5,7 @@ Friendly, calm and easy to read. Tokens live at the top of `public/style.css`.
 ## Rules
 
 1. **Every person has a face.** Same name, same colour, shape and eyes, on every screen (`face()` in `public/lib.js`). The face shows the state: smiling with a green tick is here, plain is expected, worried with a red mark is late, eyes closed is gone. The words are always next to it or in its label.
-2. **Every post has a colour**, used only for its tile and never for status.
+2. **Every post has a wristband colour**: a solid tile with its letter, a line under its calendar column and a strip down the left of each shift. Six strong hues (`--p0` to `--p5`), never red, amber or green, and never for status.
 3. **Red, amber and green only ever mean status**, always with an icon and words.
 4. **A free spot is a button.** A dashed circle with a plus. Nobody should have to work out where a gap is.
 5. **Show, then tell.** The schedule uses position, colour and faces. Names and details appear on hover or tap, not all at once.
@@ -17,19 +17,22 @@ Friendly, calm and easy to read. Tokens live at the top of `public/style.css`.
 | Item | Value |
 | --- | --- |
 | Typeface | Onest, served by the app (Latin, Latin Extended, Cyrillic), 16px base |
-| Page and cards | sky `#eaf2f9`, white cards |
+| Page and cards | paper `#f6f5f2`, white cards with a hairline (`--line`), no coloured shadows |
 | Blue | `#4264b5`, tint `#e6edfa` |
 | Text | `#222b3d`, secondary `#566276` |
 | Status | red `#bf4a3f`, amber `#dba43a`, green `#3c7d5a` |
-| Post and face colours | sky, lilac, pink, aqua, periwinkle, sand (`.c0` to `.c5`) |
-| Corners | 20px cards, 12px controls, 24px dialogs |
+| Post colours | cerulean `#1d6fb0`, violet `#6a45b8`, magenta `#b0306f`, teal `#0f766e`, cocoa `#8a5230`, slate `#4a5568` (white text passes 4.5:1) |
+| Face colours | sky, lilac, pink, aqua, periwinkle, sand (`.c0` to `.c5`, soft, for faces only) |
+| Corners | 14px cards, 10px controls, 8px calendar blocks, 16px dialogs |
+| Type | Headings 600, body 400 to 500, no tight letter spacing below 30px, tabular figures for times and counts |
+| Copy | Titles name the page or the state, never a greeting. No exclamation marks, no trailing periods on headings or buttons |
 | Icons | Lucide, `public/icons.js`, always with a label |
 
 Light is the default on every device. Dark is a choice in the account menu.
 
 ## Schedule
 
-A day calendar: time runs down, one column per post in the post's colour, a line for now. Inside a block: its time, one status sign, one face per person, one dashed circle per free spot. Nothing else.
+A day calendar: time runs down, one column per post in the post's colour, a line for now. Inside a block: its time, one status chip (icon always, the word Critical, At risk or On track when the block is wide enough), one face per person, one dashed circle per free spot. Nothing else. Finished shifts keep a faint post colour so they stay readable. The legend lists the status chips and the face marks.
 
 - "Needs people" shows only shifts with free spots, and only their posts.
 - "People" opens the list to drag from; it is closed by default.
@@ -40,7 +43,7 @@ A day calendar: time runs down, one column per post in the post's colour, a line
 ## Two roles, one look
 
 - One sign-in with only email and password; the account decides what opens. The role is always written under the event or account name.
-- Volunteers see the same calendar with three signs: mine, free spot, wants a replacement. Shifts they cannot take are grey, and say why when tapped.
+- Volunteers see the same calendar with three chips: Yours, Free and Swap. Shifts they cannot take keep a faint post colour without a chip, and say why when tapped.
 - Never show volunteers a control they may not use.
 
 ## Recognition

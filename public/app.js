@@ -83,7 +83,6 @@ function dashboard() {
   const open = rows.reduce((t, r) => t + r.open, 0);
   const red = n('red'), yellow = n('yellow');
   const tone = red ? 'red' : yellow ? 'yellow' : n('green') ? 'green' : 'none';
-  const hi = `Hi ${S.user.name.trim().split(/\s+/)[0]}, `;
   const head = red ? `${plural(red, 'post')} ${red === 1 ? 'needs' : 'need'} you now` : yellow ? `${plural(yellow, 'post')} ${yellow === 1 ? 'has' : 'have'} gaps to fill`
     : tone === 'green' ? 'everything is on track' : 'nothing is scheduled yet';
   const live = now >= event.start && now < event.end;
@@ -92,7 +91,7 @@ function dashboard() {
   const shown = S.allAlerts ? alerts : alerts.slice(0, 3);
   return html`
   <section class="hero ${tone}">
-    <div class="say">${face(event.name, { red: 'worried', yellow: 'ok', green: 'happy', none: 'away' }[tone])}<div><p class="when">${time}</p><h1>${hi}${head}</h1></div></div>
+    <div class="say">${face(event.name, { red: 'worried', yellow: 'ok', green: 'happy', none: 'away' }[tone])}<div><p class="when">${time}</p><h1>${head[0].toUpperCase()}${head.slice(1)}</h1></div></div>
     <div class="now-here">${due ? html`<p><b>${here}</b> of ${due} here now</p><div class="meter" aria-hidden="true"><i style="width:${Math.min(100, (here / due) * 100)}%"></i></div>` : html`<p>No shift is running right now</p>`}
       <p>${open ? html`<b>${open}</b> open ${open === 1 ? 'spot' : 'spots'} still to fill` : 'Every spot is filled'}</p></div>
     <ul class="tally">${[['red', 'Critical'], ['yellow', 'At risk'], ['green', 'On track']].map(([l, t]) => html`<li>${icon(SIGN[l], 20)}<b>${n(l)}</b>${t}</li>`)}</ul>
@@ -157,7 +156,7 @@ function schedule() {
     ${S.bench ? html`<aside class="panel bench"><label><span class="sr">Search people</span><span class="search">${icon('search', 18)}<input id="pq" type="search" placeholder="Drag someone in" value="${S.pq}" data-input="pq"></span></label>
       <ul class="plain">${list.map(({ p, h }) => html`<li><button class="chip" draggable="true" data-act="pick" data-id="${p.id}" data-person="${p.id}" aria-pressed="${S.picked === p.id}" title="${h ? `${+h.toFixed(1)} h scheduled` : 'No shifts yet'}">${avatar(p.name)}<b>${p.name}</b>${h ? '' : html`<span>Free</span>`}</button></li>`)}</ul>
       ${list.length ? '' : html`<p class="hint">${S.pq ? 'No match.' : 'No approved volunteers yet.'}</p>`}</aside>` : ''}</div>
-  <ul class="key" aria-hidden="true"><li><i class="av here"></i>Here</li><li><i class="av late"></i>Late</li><li><i class="av open"></i>Free spot</li></ul>`;
+  <ul class="key" aria-hidden="true">${['red', 'yellow', 'green'].map(l => html`<li><span class="sig ${l}">${icon(SIGN[l], 14)}</span>${LABEL[l]}</li>`)}<li class="gap"></li><li><i class="av here"></i>Here</li><li><i class="av late"></i>Late</li><li><i class="av open"></i>Free spot</li></ul>`;
 }
 function calBlock(s, picked, style) {
   const now = Date.now(), st = shiftStatus(s, S.ev.assignments, now), post = postOf(s), ended = st.phase === 'ended';
@@ -166,7 +165,7 @@ function calBlock(s, picked, style) {
   const open = ended ? 0 : st.open, label = `${post.name}, ${when(s.start, s.end)}. ${st.reason}. ${mine.map(({ a, p }) => `${p.name}, ${attendance(a, s).text}`).join('. ')}`;
   return html`<div class="block c${S.ev.posts.indexOf(post) % 6} ${st.level} ${ended ? 'ended' : ''} ${why ? (why.length ? 'no' : 'yes') : ''}" style="${style}" data-shift="${s.id}"><div class="in">
     <button class="hit" data-act="block" data-id="${s.id}" aria-label="${label}" title="${why?.length ? why[0] : `${span(s.start, s.end)}, ${st.reason}`}"></button>
-    <span class="top"><small>${span(s.start, s.end)}</small>${ended ? '' : html`<span class="sig ${st.level}">${icon(SIGN[st.level], 16)}</span>`}</span>
+    <span class="top"><small>${span(s.start, s.end)}</small>${ended ? '' : html`<span class="sig ${st.level}">${icon(SIGN[st.level], 14)}<span class="w">${LABEL[st.level]}</span></span>`}</span>
     <span class="faces">${mine.map(({ a, p }) => html`<span data-act="block" data-id="${s.id}" draggable="${!(a.checkedInAt || a.noShow || ended)}" data-person="${p.id}" data-from="${a.id}" title="${p.name}, ${attendance(a, s).text}">${avatar(p.name, kindOf(a, s))}</span>`)}${Array.from({ length: Math.min(open, 12) }, () => html`<i class="av open">${icon('plus', 15)}</i>`)}</span></div></div>`;
 }
 async function assign(shiftId, personId, extra = {}) {
@@ -759,7 +758,7 @@ window.addEventListener('popstate', () => { if (S.ev) start(); });
 
 function accountPage(setup) {
   const scanned = /^\/checkin\/([\w-]+)/.exec(location.pathname)?.[1];
-  app.innerHTML = html`<div class="gate">${gateArt(setup ? 'Every post covered.' : 'Glad you are here.', setup ? 'See who is here, who is late and what needs you next.' : 'One team, every post covered.')}
+  app.innerHTML = html`<div class="gate">${gateArt(setup ? 'Every post covered' : 'One team, every post covered', setup ? 'See who is here, who is late and what needs you next.' : 'Volunteers choose shifts and show their code. Organizers see who is here and what needs them next.')}
     <main class="gate-form"><h1>${setup ? 'Create the first organizer account' : 'Sign in'}</h1>${setup ? html`<p class="lead">You can add more organizers later.</p>` : scanned ? html`<p class="lead">This is a volunteer's check-in code. Organizers sign in here to check them in.</p><a class="btn" href="/pass/${scanned}">This is my own code, open my page</a>` : ''}
     <form>${setup ? html`<label>Your name<input name="name" required maxlength="120" autocomplete="name"></label>` : ''}<label>Email<input name="email" type="email" required autocomplete="username"></label>
     ${passwordField(setup)}
@@ -787,7 +786,7 @@ async function start() {
     try { return await openPass(b); } catch (e) { toast(e.message, true); }
   }
   if (!S.events.length) {
-    app.innerHTML = html`<div class="gate">${gateArt('Every post covered.', 'See who is here, who is late and what needs you next.')}<main class="gate-form"><h1>Welcome, ${S.user.name}</h1><p class="lead">Start by creating your event. Then add posts, shifts and volunteers.</p><button class="primary big" data-act="new-event">${icon('plus')}Create an event</button></main></div>`;
+    app.innerHTML = html`<div class="gate">${gateArt('Every post covered', 'See who is here, who is late and what needs you next.')}<main class="gate-form"><h1>Create your first event</h1><p class="lead">Start by creating your event. Then add posts, shifts and volunteers.</p><button class="primary big" data-act="new-event">${icon('plus')}Create an event</button></main></div>`;
     return;
   }
   const want = a === 'e' ? +b : +localStorage.getItem('event');
