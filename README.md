@@ -1,6 +1,6 @@
 # Volunteer desk
 
-Event and volunteer management for organizers: posts, shifts, applications, live staffing status, alerts, QR check-in and a full history.
+Event and volunteer management for organizers: posts, shifts, applications, live staffing status, alerts, self check-in by QR code and a full history.
 
 ## Run
 
@@ -55,13 +55,15 @@ The server enforces this: volunteers never get an organizer session, and every v
 
 | When | What happens |
 | --- | --- |
-| A volunteer arrives | An organizer scans their code (Check-in, or the phone's own camera). That one scan finds the shift and checks them in. Check-in opens one hour before a shift. |
+| A volunteer arrives | They scan the event's check-in code themselves, with Check in on their page or with the phone's own camera. That one scan finds their shift and checks them in. Check-in opens one hour before a shift. Organizers show or print the code from the dashboard (Check-in code). |
 | They do not arrive | Ten minutes after the start they are marked late on the dashboard, with a Replace button and their phone number. |
-| They leave early | Schedule, open the shift, Remove. The spot opens again. If they come back, one scan puts them back. |
+| They leave early | Schedule, open the shift, Remove. The spot opens again. If they come back, an organizer presses Put back. Scanning the code again does not overrule an organizer. |
 | The shift ends | Everyone still there is checked out at the scheduled end and their hours are recorded. If their next shift starts within 15 minutes, they are checked in there without a second scan. Whoever never checked in is shown as "Did not check in". |
 | It runs longer | Schedule, open the shift, Runs longer. Check-out moves along, also for up to an hour after the end. |
 
-A phone without battery: Schedule, open the shift, the three dots next to the name, Check in without a code.
+A phone without battery: open the post on the dashboard (or the shift in the Schedule), the three dots next to the name, Check in by hand.
+
+**About the check-in code.** There is one code per event. It says where someone is, and the personal link remembered on their phone says who they are. On a new phone they sign in once. Volunteers only get the code by scanning it, but it can be photographed: if someone checks in without being there, press Remove next to their name, and New code makes every earlier print or photo useless.
 
 The dashboard fits about one screen: the posts, and next to them one list at a time, Now or Next (on a phone and a tablet the posts are the third tab). **Now** lists what needs attention now, and the post cards show who is here. **Next** shows what is planned and where people are missing. A shift that is short is never an alarm: it says Waiting, then Filling up from the first check-in, then Running. Red is kept for people asking for help: an urgent alert during a shift, or a reported problem marked "Needs help now".
 
@@ -69,7 +71,7 @@ The dashboard fits about one screen: the posts, and next to them one list at a t
 
 A quiet second layer for volunteers; it never affects planning. Rules live in `shared/rewards.js`.
 
-- **What counts:** a shift where the person's code was scanned and they stayed at least half of it. Check-out is automatic. Accepting a shift, or repeated scans, earn nothing.
+- **What counts:** a shift where the person checked in and stayed at least half of it. Check-out is automatic. Accepting a shift, or repeated scans, earn nothing.
 - **XP:** 50 per shift (up to 2 a day), 100 per completed event, 50 more for the first event, 30 once per event for the team challenge (everyone needed on a shift of two or more came). Five levels, at 0, 150, 500, 1200 and 2500 XP.
 - **No double or lost XP:** only verified shifts are stored; XP, badges and places are calculated from them. Correcting attendance corrects the XP. Deleting a shift or event later takes nothing away.
 - **Corrections:** open an ended shift and use Was here, or Was not here under the three dots.

@@ -228,9 +228,10 @@ export function relevantAssignment(state, personId, now) {
 }
 
 /**
- * What a scanned pass means right now, so the scan can do the rest by itself.
- * in: check them in. back: they were taken off this shift but came after all, and the spot is still free.
+ * What it means when this volunteer scans the check-in code right now, so the scan can do the rest by itself.
+ * in: check them in. back: they were marked as missing but came after all, and the spot is still free.
  * here: already checked in. replaced: the spot was given away. early: `shift` has not opened yet. refused, none.
+ * off: an organizer took them off after they had checked in. A scan never overrules that, only an organizer puts them back.
  */
 export function deskCheck(state, person, now) {
   if (person.status !== 'approved') return { kind: 'refused' };
@@ -239,6 +240,7 @@ export function deskCheck(state, person, now) {
   const mine = state.assignments.filter(a => a.personId === person.id).map(a => ({ a, shift: state.shifts.find(s => s.id === a.shiftId) }))
     .filter(x => now < x.shift.end).sort((x, y) => x.shift.start - y.shift.start);
   const off = mine.find(x => (x.a.noShow || x.a.checkedOutAt) && now >= x.shift.start - EARLY);
+  if (off?.a.checkedOutAt && !off.a.urgentAt) return { kind: 'off', ...off };
   if (off) return { kind: shiftStatus(off.shift, state.assignments, now).open && !findClash(state, person, off.shift, now) ? 'back' : 'replaced', ...off };
   const next = mine.find(x => !x.a.noShow && !x.a.checkedInAt);
   return next ? { kind: 'early', ...next } : { kind: 'none' };

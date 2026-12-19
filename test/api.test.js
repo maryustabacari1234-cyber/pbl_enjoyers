@@ -378,7 +378,7 @@ test('automatic filling: suggest, approve or ask for another, and in auto mode f
   assert.ok(!(await st()).assignments.some(a => a.personId === jo.id && a.shiftId === soon.id));
 });
 
-test('a scan checks people in, the end of the shift checks them out, and an extension moves that', async () => {
+test('volunteers check themselves in, the end of the shift checks them out, and an extension moves that', async () => {
   const e6 = (await call('POST', '/api/events', { name: 'Parade', start: now - 10 * HOUR, end: now + 3 * HOUR })).id, t = Date.now();
   const st = () => call('GET', `/api/events/${e6}/state`), mk = async (name, ...shifts) => {
     const p = (await call('POST', `/api/events/${e6}/posts`, { name })).id;
@@ -387,21 +387,34 @@ test('a scan checks people in, the end of the shift checks them out, and an exte
   await mk('Arch', [t - HOUR, t + HOUR, 2], [t + HOUR, t + 2 * HOUR, 1]);
   const [live, after] = (await st()).shifts.map(s => s.id);
   const who = async (name, status = 'approved') => { const id = (await call('POST', `/api/events/${e6}/people`, { name, email: `${name.toLowerCase()}@parade.test` })).id; if (status !== 'approved') await call('POST', `/api/events/${e6}/review`, { ids: [id], status }); return (await st()).people.find(p => p.id === id); };
-  const scan = p => call('POST', '/api/scan', { token: p.token }), put = (s, p) => call('POST', `/api/shifts/${s}/assign`, { personId: p.id }), of = async (p, s) => (await st()).assignments.find(a => a.personId === p.id && a.shiftId === s);
+  const door = async () => (await st()).event.door, code = await door();
+  const here = (code, ...passes) => call('POST', '/api/public/here', { code, passes }, true), scan = p => here(code, p.token), put = (s, p) => call('POST', `/api/shifts/${s}/assign`, { personId: p.id }), of = async (p, s) => (await st()).assignments.find(a => a.personId === p.id && a.shiftId === s);
   const [ann, bob, cat, dee] = [await who('Ann'), await who('Bob'), await who('Cat'), await who('Dee', 'declined')];
   await put(live, ann); await put(live, bob); await put(after, ann);
-  assert.equal((await call('POST', '/api/scan', { token: ann.token }, true)).code, 401);
-  assert.equal((await call('POST', '/api/scan', { token: 'nobody' })).code, 404);
+  assert.equal((await here('', ann.token)).code, 404);
+  assert.equal((await here('wrong', ann.token)).code, 404);
+  assert.deepEqual([(await here(code)).kind, (await here(code, 'nobody')).kind, (await here(code, ann.token, bob.token)).kind], ['who', 'who', 'choose']);
+  assert.ok(!JSON.stringify(await call('GET', `/api/public/pass/${ann.token}`, null, true)).includes(code), 'volunteers only get the code by scanning it');
   assert.deepEqual([(await scan(ann)).kind, (await scan(ann)).kind, (await scan(cat)).kind, (await scan(dee)).kind], ['in', 'here', 'none', 'refused']);
   assert.ok((await of(ann, live)).checkedInAt);
-  // Bob was taken off as missing, came after all, then left early and came back, one scan each time.
+  // Bob was marked as missing and came after all. Once an organizer takes him off, only they can put him back.
   const bobId = (await of(bob, live)).id, att = action => call('POST', `/api/assignments/${bobId}/attendance`, { action });
   assert.equal((await att('noshow')).code, 200);
   assert.equal((await scan(bob)).kind, 'back');
   assert.equal((await att('out')).code, 200);
   assert.equal((await st()).assignments.find(a => a.id === bobId).autoOut, 0);
-  assert.equal((await scan(bob)).kind, 'back');
+  assert.equal((await scan(bob)).kind, 'off');
+  assert.ok((await of(bob, live)).checkedOutAt);
+  assert.equal((await att('undo')).code, 200);
   assert.equal((await of(bob, live)).checkedOutAt, null);
+  // A new code makes photos of the old one useless.
+  assert.equal((await call('POST', `/api/events/${e6}/door`, { renew: true }, true)).code, 401);
+  assert.equal((await call('POST', `/api/events/${e6}/door`)).code, 200);
+  assert.equal(await door(), code);
+  assert.equal((await call('POST', `/api/events/${e6}/door`, { renew: true })).code, 200);
+  assert.notEqual(await door(), code);
+  assert.equal((await scan(bob)).code, 404);
+  assert.equal((await here(await door(), bob.token)).kind, 'here');
 
   // Time passes: the shift began earlier and has just ended. Nobody presses anything.
   const back = () => db.run('UPDATE shifts SET start = start - ?, end = end - ? WHERE id IN (?, ?)', 1.2 * HOUR, 1.2 * HOUR, live, after);

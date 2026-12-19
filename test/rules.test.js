@@ -74,7 +74,7 @@ test('a scanned pass says what to do', () => {
   const ask = (id, now) => deskCheck(s, s.people[id - 1], now).kind;
   assert.deepEqual([ask(1, T - 2 * HOUR), ask(1, T - 30 * MIN), ask(1, T + HOUR)], ['early', 'in', 'in']);
   assert.equal(ask(2, T + HOUR), 'back', 'marked as missing, came after all');
-  assert.equal(ask(3, T + 2 * HOUR), 'back', 'left early, returned');
+  assert.equal(ask(3, T + 2 * HOUR), 'off', 'an organizer took them off: a scan does not overrule that');
   s.shifts[0].needed = 1;
   assert.equal(ask(2, T + HOUR), 'replaced', 'the spot is taken');
   assert.equal(ask(4, T), 'none');

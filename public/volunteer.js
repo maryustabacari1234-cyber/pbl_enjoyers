@@ -1,14 +1,15 @@
 // Everything volunteers see: the application form and their own small app.
 // What they may do is decided by the server (see "volunteers" in server.js); this file only shows it.
-import { $, html, api, when, toInput, fromInput, onSubmit, ask, toast, drawQr, copy, mark, face, clock, day, sameDay, span, duration, openDialog, passwordField, wirePassword, address, setBase } from './lib.js';
+import { $, html, api, when, toInput, fromInput, onSubmit, ask, toast, copy, mark, face, clock, day, sameDay, span, duration, openDialog, passwordField, wirePassword, address, setBase } from './lib.js';
 import { calendar, daySwitch, eventDays, onDay, tile } from './calendar.js';
 import { badgeOf, bar, date, levelCard, medal, shown, stars, stats } from './rewards.js';
 import { BADGES, UNRATED, LEVELS, SHIFTS_PER_DAY, SHOWCASE, XP } from '/shared/rewards.js';
-import { SOON } from '/shared/rules.js';
+import { EARLY, SOON } from '/shared/rules.js';
 import { urgentDialog } from './urgent.js';
 import { reportDialog, reportState } from './incident.js';
 import { kindOfIncident } from '/shared/rules.js';
 import { icon } from './icons.js';
+import { scanCode } from './scan.js';
 import { booth, confetti, portrait, scene, settle, thing } from './art.js';
 
 const app = $('#app');
@@ -47,10 +48,34 @@ export async function applyPage(slug) {
 }
 
 // ---- the volunteer app ----
-const TABS = { home: ['user', 'Account'], calendar: ['calendar-range', 'Calendar'], code: ['qr-code', 'My code'], team: ['trophy', 'Team'], info: ['info', 'Info'] };
+const TABS = { home: ['user', 'Account'], calendar: ['calendar-range', 'Calendar'], checkin: ['scan-line', 'Check in'], team: ['trophy', 'Team'], info: ['info', 'Info'] };
 const SUB = { badges: 'Badges' }; // opened from Account
 
-export async function passPage(token) {
+// The personal links opened on this phone, latest first. They say who is scanning when the phone's own camera app opens a check-in code.
+const passes = () => { try { return JSON.parse(localStorage.getItem('passes')) || []; } catch { return []; } };
+export const remember = (...tokens) => localStorage.setItem('passes', JSON.stringify([...new Set([...tokens, ...passes()])].slice(0, 10)));
+/** What a scan answered when it did not check someone in. */
+const SAID = {
+  early: r => ['A little early', `${r.post} starts at ${clock(r.start)}. Scan again from ${clock(r.start - EARLY)}.`],
+  replaced: r => ['Your spot was filled', `Someone else is at ${r.post} now. Ask an organizer where you can help.`],
+  off: r => ['Please talk to an organizer', `You were taken off ${r.post}. They can put you back.`],
+  none: () => ['No shift for you right now', 'Choose one in the calendar, or ask an organizer.'],
+};
+/** Opened by the phone's own camera app: checks in whoever uses this phone. `signIn` is asked when nobody is known here yet. */
+export async function herePage(code, signIn, only = passes()) {
+  let r;
+  try { r = await api('POST', '/public/here', { code, passes: only }); } catch (x) { return problem(x.message); }
+  if (r.kind === 'who') return signIn(r.event);
+  if (r.kind === 'choose') {
+    app.innerHTML = html`${top_('Who is checking in?', r.event)}<main class="narrow choose">${r.people.map(x => html`<button class="big" data-pass="${x.token}">${face(x.name, 'happy')}${x.name}</button>`)}</main>`;
+    app.querySelectorAll('[data-pass]').forEach(b => { b.onclick = () => herePage(code, signIn, [b.dataset.pass]); });
+    return;
+  }
+  history.replaceState(null, '', `/pass/${r.pass}#checkin`); // reloading does not scan again
+  return passPage(r.pass, r);
+}
+
+export async function passPage(token, said = null) {
   let p, raw = '', chosenDay = null, onlyFree = false, sheet = null, team = null, scope = 'event';
   const tab = () => { const h = location.hash.slice(1); return TABS[h] || SUB[h] ? h : 'home'; };
   const send = (path, body) => api('POST', `/public/pass/${token}/${path}`, body);
@@ -79,7 +104,7 @@ export async function passPage(token) {
   const urgentBanner = () => urgentCalls().slice(0, 1).map(s => { const x = p.posts[postAt(s.postId)], live = s.start <= Date.now();
     return html`<section class="urgent-call" role="status"><span class="disc">${icon('octagon-alert', 22)}</span><div class="txt"><b>${x.name} needs someone ${live ? 'now' : 'soon'}</b><span>${when(s.start, s.end)}${x.location ? `, ${x.location}` : ''}${urgentCalls().length > 1 ? `. ${urgentCalls().length - 1} more in the calendar` : ''}</span></div><button class="primary" data-do="take" data-id="${s.id}">I can go</button></section>`; });
   const ownActions = x => (x.out || x.end <= Date.now() ? '' : x.in || x.start - Date.now() <= SOON
-    ? html`<div class="row"><button class="alarm-soft" data-do="urgent" data-id="${x.id}">${icon('octagon-alert', 18)}Something came up</button></div>`
+    ? html`<div class="row">${!x.in && x.start - Date.now() <= EARLY ? html`<a class="btn primary" href="#checkin">${icon('scan-line', 18)}Check in</a>` : ''}<button class="alarm-soft" data-do="urgent" data-id="${x.id}">${icon('octagon-alert', 18)}Something came up</button></div>`
     : html`<div class="row">${x.cover ? html`<button data-do="uncover" data-id="${x.id}">Stop looking</button>` : html`<button data-do="cover" data-id="${x.id}">${icon('repeat-2', 18)}Find a replacement</button>`}<button class="danger" data-do="cancel" data-id="${x.id}">I can't come</button></div>`);
   const ownState = x => (x.in ? html`<p class="ok-text">${icon('circle-check', 18)}You are checked in. Check-out happens by itself at ${clock(x.end)}</p>` : x.cover ? html`<p class="warn">Looking for a replacement. The shift is yours until someone takes it.</p>` : '');
 
@@ -90,7 +115,7 @@ export async function passPage(token) {
       <details id="set-pw"><summary>${icon('lock', 18)}${p.hasLogin ? 'Change your password' : 'Set a password'}</summary><form id="pwform">${p.hasLogin ? '' : html`<p class="hint">Then you can sign in with your email instead of your personal link.</p>`}
         ${p.hasLogin ? passwordField(false, 'Current password', 'current') : ''}${passwordField(true, p.hasLogin ? 'New password' : 'Password')}<p class="error" role="alert"></p><button class="primary" type="submit">Save password</button></form></details>
       <details id="set-rights"><summary>${icon('check', 18)}What you can do here</summary><ul class="rights">${[p.event.selfSignup && 'Choose free shifts in the calendar', p.event.selfSignup ? 'Find a replacement, or take over from someone' : 'Ask for a replacement', 'Give up a shift before it starts', 'Earn badges and choose whether your place is shown'].filter(Boolean).map(x => html`<li>${icon('check', 18)}${x}</li>`)}</ul><p class="hint">${p.event.selfSignup ? 'Organizers plan the event, approve people, check everyone in and rate finished shifts.' : 'For this event the organizers decide who works where.'}</p></details>
-      <div class="row"><button data-do="copy">${icon('copy', 18)}Copy my personal link</button><a class="btn" href="/">${icon('log-out', 18)}Sign out</a></div><p class="hint">Your link and your code open this page. Keep them to yourself.</p></div></section>`;
+      <div class="row"><button data-do="copy">${icon('copy', 18)}Copy my personal link</button><a class="btn" href="/" data-do="bye">${icon('log-out', 18)}Sign out</a></div><p class="hint">Your link opens this page. Keep it to yourself.</p></div></section>`;
   function progressCard() {
     const g = p.progress, top = shown(g), place = team?.event.list.find(x => x.me)?.place;
     const next = g.badges.filter(b => !b.at).sort((a, b) => b.have / badgeOf(b.key).need - a.have / badgeOf(a.key).need)[0];
@@ -121,7 +146,7 @@ export async function passPage(token) {
         <ul class="medals">${g.badges.map(b => { const x = badgeOf(b.key); return html`<li><button data-do="badge" data-id="${b.key}" class="${b.at ? '' : 'locked'}">${medal(b.key, { locked: !b.at, size: 92 })}<b>${x.name}</b>${b.at ? html`<span class="hint">${g.showcase.includes(b.key) ? 'On your profile' : date(b.at)}</span>` : html`${bar(b.have / x.need, `${b.have} of ${x.need}`)}<span class="hint">${b.have} of ${x.need}</span>`}</button></li>`; })}</ul>
         <div class="cards"><section class="panel"><h2>Levels</h2><ol class="ladder">${LEVELS.map((l, i) => html`<li class="${g.level.number > i ? 'done' : ''}" ${g.level.number === i + 1 ? html`aria-current="step"` : ''}><i>${g.level.number > i + 1 ? icon('check', 14) : i + 1}</i><b>${l.name}</b><span class="hint">${l.xp} XP</span></li>`)}</ol></section>
         <section class="panel"><h2>Your ${g.xp} XP</h2>${g.log.length ? html`<ul class="xplog">${g.log.slice(0, moreXp ? 50 : 6).map(x => html`<li><span>${x.text}<small class="role">${x.event}, ${date(x.at)}</small></span><b>${x.xp ? `+${x.xp}` : 'hours only'}</b></li>`)}</ul>${!moreXp && g.log.length > 6 ? html`<button class="quiet" data-do="xp">Show more</button>` : ''}` : html`<p class="hint">Your first XP arrives after your first finished shift.</p>`}
-          <details id="xp-rules"><summary>How XP works</summary><ul class="rules"><li>Finished shift: ${XP.shift} XP, up to ${SHIFTS_PER_DAY} a day</li><li>Event completed: ${XP.event} XP, and ${XP.first} more for your first</li><li>Team challenge: ${XP.team} XP once per event, when everyone needed on your shift comes</li></ul><p class="hint">A shift counts once your code was scanned and you stayed for at least half of it. Check-out is automatic. Cancelled or changed shifts never cost you anything. Something missing? Ask an organizer to correct it.</p></details></section></div>`;
+          <details id="xp-rules"><summary>How XP works</summary><ul class="rules"><li>Finished shift: ${XP.shift} XP, up to ${SHIFTS_PER_DAY} a day</li><li>Event completed: ${XP.event} XP, and ${XP.first} more for your first</li><li>Team challenge: ${XP.team} XP once per event, when everyone needed on your shift comes</li></ul><p class="hint">A shift counts once you checked in and stayed for at least half of it. Check-out is automatic. Cancelled or changed shifts never cost you anything. Something missing? Ask an organizer to correct it.</p></details></section></div>`;
     },
     team() {
       const b = team?.[scope], top = b?.list.slice(0, 3) || [], list = b ? b.list.slice(3) : [], few = all ? list : list.slice(0, 12);
@@ -146,7 +171,13 @@ export async function passPage(token) {
           : calendar({ event: p.event, key, all, shown, posts: cols, now, block, head: x => html`${tile(x.name, postAt(x.id))}<b>${x.name}</b>` })}
         <ul class="key" aria-hidden="true"><li><span class="sig mine">${icon('check', 14)}</span>Your shift</li>${p.event.selfSignup ? html`<li><span class="sig red">${icon('octagon-alert', 14)}</span>Needed urgently</li><li><span class="sig free">${icon('plus', 14)}</span>Free spot for you</li><li><span class="sig swap">${icon('repeat-2', 14)}</span>Wants a replacement</li>` : ''}<li><i class="av here"></i>Here</li></ul></div>`;
     },
-    code: () => html`<div class="narrowcol"><div class="perch">${scene(p.shifts.some(x => x.in) ? 'sway' : 'peek', mates())}</div><section class="pass"><div class="pass-who">${face(p.name, 'happy')}<div><h1>${p.name}</h1><p class="hint">${p.event.name}</p></div></div><div id="qr" role="img" aria-label="Your check-in QR code"></div><p><b>Show this code when you arrive</b></p></section></div>`,
+    checkin() {
+      const now = Date.now(), here = p.shifts.find(x => x.in && !x.out && x.end > now), next = p.shifts.find(x => !x.in && !x.out && x.end > now), opens = next && next.start - EARLY, open = next && now >= opens;
+      const card = (tone, title, text) => html`<div class="scanned ${tone}" role="status"><span class="av ${tone === 'green' ? 'here' : ''}">${face(p.name, tone === 'green' ? 'happy' : 'ok')}</span><div><p><b>${title}</b></p><p>${text}</p></div></div>`;
+      if (here) return html`<div class="desk-in"><section class="scanner">${scene('sway', mates())}<h1>You're here, ${p.name.split(/\s+/)[0]}</h1>${card('green', here.post, html`${here.location ? `${here.location}, until` : 'Until'} ${clock(here.end)}`)}<p class="hint">Just leave when your shift ends. You are checked out by itself.</p></section></div>`;
+      return html`<div class="desk-in"><section class="scanner">${scene(open ? 'arrive' : 'peek', [p.name, ...mates()])}<h1>Check in</h1>${said && SAID[said.kind] && !(open && said.kind === 'early') ? card('yellow', ...SAID[said.kind](said)) : html`<p class="lead">${open ? 'Scan the code at the entrance when you arrive.' : next ? `Check-in opens ${sameDay(opens, now) ? '' : `${day(opens)} `}at ${clock(opens)}.` : 'You have no shift coming up.'}</p>`}
+        <button class="${open ? 'primary ' : ''}big" data-do="scan">${icon('scan-line', 22)}Scan the code</button>${next ? html`<p class="hint">${next.post}, ${when(next.start, next.end)}</p>` : ''}</section></div>`;
+    },
     info() {
       const e = p.event, now = Date.now(), bring = e.bring.split(/[\n,;]+/).map(x => x.trim()).filter(Boolean);
       const mine = new Set(p.shifts.filter(s => s.end > now).map(s => s.postId));
@@ -165,7 +196,7 @@ export async function passPage(token) {
       const everyone = [...new Set(p.calendar.flatMap(s => s.team.map(m => m.name)))];
       return html`<section class="hero play ev-head"><div class="say">${thing(now < e.start ? 'calendar' : now < e.end ? 'tent' : 'moon', 96)}<div><p class="when">${state}</p><h1>${e.name}</h1><ul><li>${icon('clock', 18)}${when(e.start, e.end)}</li>${e.location && html`<li>${icon('map-pin', 18)}${e.location}</li>`}</ul>${map}</div></div>${scene(now < e.end ? 'sway' : 'doze', everyone)}</section>
         ${facts.length ? html`<div class="facts">${facts}</div>` : ''}
-        <section><h2>On the day</h2><ol class="steps panel">${[['scanner', 'Arrive', 'Show your code, one scan is enough'], ['pin', 'Work', 'Go to your post and meet the team'], ['cup', 'Leave', 'Just go. Your hours are counted']].map(([i, t, x]) => html`<li>${thing(i, 52)}<span><b>${t}</b><span class="hint">${x}</span></span></li>`)}</ol></section>
+        <section><h2>On the day</h2><ol class="steps panel">${[['scanner', 'Arrive', 'Scan the code at the entrance'], ['pin', 'Work', 'Go to your post and meet the team'], ['cup', 'Leave', 'Just go. Your hours are counted']].map(([i, t, x]) => html`<li>${thing(i, 52)}<span><b>${t}</b><span class="hint">${x}</span></span></li>`)}</ol></section>
         ${p.posts.length ? html`<section><h2>Posts and people</h2><div class="booths">${p.posts.map((x, i) => { const t = at(x.id), crew = team(x.id); return booth({ colour: i, team: crew, cls: mine.has(x.id) ? 'mine' : '', attrs: html`data-do="place" data-id="${x.id}" aria-label="${x.name}. ${crew.length} on the team. Open details"`,
           head: html`<span class="sign"><b>${x.name}</b>${x.location && html`<small>${x.location}</small>`}</span>`, foot: html`<span class="sign end">${mine.has(x.id) ? html`<span class="yours">Your post</span>` : ''}${t ? html`<small>${sameDay(t[0], t[1] - 1) || t[1] - t[0] < 864e5 ? span(...t) : `${day(t[0])} to ${day(t[1])}`}</small>` : ''}</span>` }); })}</div></section>` : ''}`;
     },
@@ -206,13 +237,12 @@ export async function passPage(token) {
     }
     const b = $('#board'), pos = b && [b.scrollLeft, b.scrollTop], focus = document.activeElement?.dataset, again = focus?.do && `[data-do="${focus.do}"]${focus.id ? `[data-id="${focus.id}"]` : ''}`;
     app.innerHTML = html`<a class="skip" href="#main" data-do="skip">Skip to content</a><header class="side"><a class="brand" href="#home">${mark()}<span>Volunteer desk</span></a><p class="evname"><b>${p.event.name}</b><small class="role">Volunteer</small></p>
-      <nav aria-label="Main">${Object.entries(TABS).map(([k, [i, l]]) => html`<a href="#${k}" class="${k === 'code' ? 'mid' : ''}" ${k === now || (k === 'home' && SUB[now]) ? html`aria-current="page"` : ''}>${icon(i, 22)}<span>${l}</span></a>`)}</nav></header>
+      <nav aria-label="Main">${Object.entries(TABS).map(([k, [i, l]]) => html`<a href="#${k}" class="${k === 'checkin' ? 'mid' : ''}" ${k === now || (k === 'home' && SUB[now]) ? html`aria-current="page"` : ''}>${icon(i, 22)}<span>${l}</span></a>`)}</nav></header>
       <div class="stage"><main id="main" tabindex="-1" class="vol ${now === 'calendar' ? 'wide-cal' : ''}">${pages[now]()}</main></div>`;
     settle(app);
     app.querySelectorAll('details[id]').forEach(d => { d.open = opened.has(d.id); d.ontoggle = () => { opened[d.open ? 'add' : 'delete'](d.id); }; });
     if (pos && $('#board')) [$('#board').scrollLeft, $('#board').scrollTop] = pos;
     if (again) $(again)?.focus({ preventScroll: true });
-    if (now === 'code') drawQr($('#qr'), address(`/checkin/${token}`)).catch(x => toast(x.message, true));
     if (now === 'home') {
       wirePassword(app);
       onSubmit($('#pwform'), async f => { await send('password', f); toast('Password saved'); await load(true); });
@@ -221,6 +251,7 @@ export async function passPage(token) {
   async function load(force) {
     p = await api('GET', `/public/pass/${token}`);
     setBase(p.base);
+    if (force) remember(token);
     if (p.status === 'approved' && (force || ['home', 'team'].includes(tab()))) team = await api('GET', `/public/pass/${token}/ranking`);
     const s = JSON.stringify([p, team]), fresh = s !== raw;
     raw = s;
@@ -243,6 +274,14 @@ export async function passPage(token) {
     sheet.addEventListener('click', click);
   }
   const DO = {
+    bye: () => localStorage.removeItem('passes'), // signed out: this phone no longer knows anyone
+    scan: () => { scanCode(async code => {
+      const r = await api('POST', '/public/here', { code, passes: [token] });
+      if (r.kind === 'who') throw new Error(`This code is for ${r.event}, not for ${p.event.name}.`);
+      said = r;
+      navigator.vibrate?.(SAID[r.kind] ? [60, 60, 60] : 80);
+      await load(true);
+    }); },
     everyone: () => { all = true; draw(); }, badge: key => openBadge(key), xp: () => { moreXp = true; draw(); }, scope: k => { scope = k; draw(); },
     ranked: async (_, el) => { const on = el.checked; await send('profile', { ranked: on }); return on ? 'Your place is shown' : 'Only your name is shown now'; },
     show: async key => { const s = p.progress.showcase, on = s.includes(key); await send('profile', { showcase: on ? s.filter(k => k !== key) : [...s, key] }); return on ? 'Removed from your profile' : 'Shown on your profile'; },
@@ -292,7 +331,7 @@ export async function passPage(token) {
     load(true).catch(() => {}); // after a refusal too: the spot may just have gone
   }
   app.addEventListener('click', click);
-  window.addEventListener('hashchange', () => { draw(); celebrate(); if (['home', 'team'].includes(tab())) load().catch(() => {}); window.scrollTo(0, 0); $('#main')?.focus({ preventScroll: true }); });
+  window.addEventListener('hashchange', () => { said = null; draw(); celebrate(); if (['home', 'team'].includes(tab())) load().catch(() => {}); window.scrollTo(0, 0); $('#main')?.focus({ preventScroll: true }); });
   try { await load(true); } catch (x) { return problem(x.message); }
   const tick = () => { if (!document.hidden && !$('dialog')) load().catch(() => {}); };
   setInterval(tick, 15_000);

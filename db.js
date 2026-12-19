@@ -93,6 +93,7 @@ export const COLUMNS = [
   ['assignments', 'placed_by', "TEXT NOT NULL DEFAULT ''"],       // 'auto' or 'suggested' when the planner put them there
   ['assignments', 'ack', 'INTEGER NOT NULL DEFAULT 1'],           // 0 until a volunteer placed by the planner says they will come
   ['assignments', 'auto_out', 'INTEGER NOT NULL DEFAULT 0'],      // 1 when the app checked them out at the end of the shift
+  ['events', 'door', "TEXT NOT NULL DEFAULT ''"],                // the secret in the check-in code on display; empty until it is first shown
   ['assignments', 'moved_from', 'INTEGER'],                       // the shift a swap moved them from
 ];
 
@@ -159,7 +160,7 @@ export function openDb(file) {
       WHERE me.event_id = ? AND s.end > ? AND s.start < ?`, eventId, e.start, e.end);
     for (const p of people) p.busy = busy.filter(b => b.personId === p.id).map(({ start, end, label }) => ({ start, end, label }));
     return {
-      event: { id: e.id, name: e.name, location: e.location, start: e.start, end: e.end, slug: e.slug, applyOpen: !!e.apply_open, selfSignup: !!e.self_signup, fillMode: e.fill_mode, info: e.info, meet: e.meet, contact: e.contact, contactPhone: e.contact_phone, bring: e.bring },
+      event: { id: e.id, name: e.name, location: e.location, start: e.start, end: e.end, slug: e.slug, door: e.door, applyOpen: !!e.apply_open, selfSignup: !!e.self_signup, fillMode: e.fill_mode, info: e.info, meet: e.meet, contact: e.contact, contactPhone: e.contact_phone, bring: e.bring },
       posts, shifts, people,
       assignments: assignments.map(a => ({ ...a, noShow: !!a.noShow, wantsCover: !!a.wantsCover, ack: !!a.ack })),
       fillRejections: db.all('SELECT sig FROM fill_rejections WHERE event_id = ?', eventId).map(r => r.sig),

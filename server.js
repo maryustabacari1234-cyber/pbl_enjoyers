@@ -199,7 +199,7 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
       for (const id of await save(closeShifts)) changed(id);
     } catch (e) { console.error('automatic check-out', e); }
   }
-  const checkIn = (c, { st, a, shift, post, person }, how = '') => {
+  const checkIn = (by, { st, a, shift, post, person }, how = '') => {
     const now = Date.now();
     need(now >= shift.start - EARLY, 'Check-in opens one hour before the shift', 409);
     need(now < shift.end, 'This shift has ended', 409);
@@ -207,7 +207,7 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     if (a.noShow || a.checkedOutAt) { const x = findClash(st, person, shift, now); need(!x, `${person.name} is now at ${x} at that time`, 409); }
     if (a.urgentAt) db.run("UPDATE assignments SET urgent_at = NULL, urgent_reason = '', urgent_by = '' WHERE id = ?", a.id);
     setAttendance(a.id, a.checkedInAt || now, null, 0);
-    db.log(st.event.id, c.user.name, 'attendance', `checked in ${person.name} at ${post.name}, ${span(shift)}${how}`, post.id);
+    db.log(st.event.id, by, 'attendance', `checked in ${by === person.name ? '' : `${person.name} `}at ${post.name}, ${span(shift)}${how}`, post.id);
   };
 
   // ---- automatic filling (shared/planner.js) ----
@@ -297,7 +297,7 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
   route('GET', '/api/events', () => db.all('SELECT id, name, location, start, end FROM events ORDER BY start DESC'));
   route('POST', '/api/events', c => {
     const e = eventBody(c.body);
-    const id = db.insert('INSERT INTO events (name, location, start, end, slug, self_signup, fill_mode) VALUES (?,?,?,?,?,?,?)', e.name, e.location, e.start, e.end, token(9), e.selfSignup ? 1 : 0, e.fillMode);
+    const id = db.insert('INSERT INTO events (name, location, start, end, slug, door, self_signup, fill_mode) VALUES (?,?,?,?,?,?,?,?)', e.name, e.location, e.start, e.end, token(9), token(), e.selfSignup ? 1 : 0, e.fillMode);
     saveInfo(id, e);
     db.log(id, c.user.name, 'event', `created the event ${e.name}`);
     return { id };
@@ -319,6 +319,14 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
       db.log(id, c.user.name, 'event', `updated the event details: ${e.name}, ${span(e)}`);
     }
     return { changed: id };
+  });
+  // The code on display. Made when it is first shown for older events; `renew` makes every earlier print or photo useless.
+  route('POST', '/api/events/:id/door', c => {
+    const { event } = stateOf(c.p.id);
+    if (event.door && !c.body.renew) return {};
+    db.run('UPDATE events SET door = ? WHERE id = ?', token(), event.id);
+    if (event.door) db.log(event.id, c.user.name, 'event', 'made a new check-in code');
+    return { changed: event.id };
   });
   route('DELETE', '/api/events/:id', c => {
     const st = stateOf(c.p.id);
@@ -543,16 +551,6 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     return { changed: st.event.id };
   });
 
-  // The one step at the desk: the code says who it is, the schedule says where they belong, and they are checked in.
-  route('POST', '/api/scan', c => {
-    const r = db.get('SELECT id, event_id AS e FROM people WHERE token = ?', String(c.body.token ?? ''));
-    need(r, 'This QR code is not a volunteer pass', 404);
-    const st = stateOf(r.e), person = pick(st.people, r.id), { kind, a, shift } = deskCheck(st, person, Date.now());
-    const out = { kind, eventId: r.e, personId: r.id, assignmentId: a?.id };
-    if (kind !== 'in' && kind !== 'back') return out;
-    checkIn(c, { st, a, shift, post: pick(st.posts, shift.postId), person }, ' by QR code');
-    return { ...out, changed: r.e };
-  });
   route('POST', '/api/assignments/:id/attendance', c => {
     const { st, a, shift, post, person } = ofAssignment(c.p.id), now = Date.now(), over = now >= shift.end;
     const set = (i, o, n) => setAttendance(a.id, i, o, n);
@@ -561,7 +559,7 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     switch (c.body.action) {
       case 'in':
         need(!a.checkedInAt, `${person.name} is already checked in`, 409);
-        checkIn(c, { st, a, shift, post, person }, ', without a code');
+        checkIn(c.user.name, { st, a, shift, post, person }, ', by hand');
         return { changed: st.event.id };
       case 'out':
         need(a.checkedInAt && !a.checkedOutAt, `${person.name} is not checked in`, 409);
@@ -712,6 +710,22 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
         placed: !a.ack && a.placedBy ? { movedFrom: a.movedFrom ? (({ start, end, postId }) => ({ start, end, post: pick(st.posts, postId).name }))(pick(st.shifts, a.movedFrom) || {}) : null } : null };
     }).sort((x, y) => x.start - y.start);
     return out;
+  }, true);
+  /**
+   * Self check-in. The code on display says where they are, the personal links known to their phone say who they are,
+   * and the schedule says which shift it is. With several people on one phone, they choose.
+   */
+  route('POST', '/api/public/here', c => {
+    const code = String(c.body.code ?? ''), e = code && db.get('SELECT id, name FROM events WHERE door = ?', code);
+    need(e, 'This check-in code is not valid any more. Scan the one on display.', 404);
+    const passes = (Array.isArray(c.body.passes) ? c.body.passes : []).slice(0, 10).map(String);
+    const mine = passes.map(t => db.get('SELECT id, name, token FROM people WHERE token = ? AND event_id = ?', t, e.id)).filter(Boolean);
+    if (mine.length !== 1) return { kind: mine.length ? 'choose' : 'who', event: e.name, people: mine.map(({ name, token }) => ({ name, token })) };
+    const st = stateOf(e.id), person = pick(st.people, mine[0].id), { kind, a, shift } = deskCheck(st, person, Date.now()), post = shift && pick(st.posts, shift.postId);
+    const out = { kind, pass: person.token, ...(shift ? { post: post.name, location: post.location, start: shift.start, end: shift.end } : {}) };
+    if (kind !== 'in' && kind !== 'back') return out;
+    checkIn(person.name, { st, a, shift, post, person }, ' with the check-in code');
+    return { ...out, changed: e.id };
   }, true);
   /** The volunteer's own assignment, as long as it can still be changed. */
   function ownUpcoming(c) {
