@@ -285,6 +285,99 @@ test('when something comes up, the spot opens, organizers are alerted first and 
   assert.ok(!buildAlerts(await st(), Date.now()).some(a => a.type === 'urgent'));
 });
 
+test('problems on site: volunteers report, organizers take them on and solve them, reporters follow along', async () => {
+  const e4 = (await call('POST', '/api/events', { name: 'Market', start: now - HOUR, end: now + 24 * HOUR })).id;
+  const st = () => call('GET', `/api/events/${e4}/state`);
+  const p4 = (await call('POST', `/api/events/${e4}/posts`, { name: 'Stalls' })).id, { slug } = (await st()).event;
+  const join = async name => {
+    const x = await call('POST', `/api/public/apply/${slug}`, { name, email: `${name.toLowerCase()}@market.test` }, true);
+    return { do: (path, b) => call('POST', `/api/public/pass/${x.token}/${path}`, b, true), see: () => call('GET', `/api/public/pass/${x.token}`, null, true) };
+  };
+  const fay = await join('Fay'), gil = await join('Gil');
+  assert.equal((await fay.do('incidents', { kind: 'safety', text: 'Loose cable' })).code, 403, 'only approved volunteers');
+  await call('POST', `/api/events/${e4}/review`, { ids: (await st()).people.map(p => p.id), status: 'approved' });
+  assert.equal((await fay.do('incidents', { kind: 'nonsense', text: 'Loose cable' })).code, 400);
+  assert.equal((await fay.do('incidents', { kind: 'safety', text: '' })).code, 400);
+  assert.equal((await fay.do('incidents', { kind: 'safety', text: 'Loose cable across the path', postId: p4, urgent: true })).code, 200);
+  assert.equal((await call('POST', `/api/events/${e4}/incidents`, { kind: 'supplies', text: 'Bin bags almost gone' })).code, 200);
+
+  const { buildAlerts } = await import('../shared/rules.js');
+  let alerts = buildAlerts(await st(), Date.now()).filter(a => a.type === 'incident');
+  assert.deepEqual(alerts.map(a => [a.level, a.incident.kind]), [['red', 'safety'], ['yellow', 'supplies']], 'urgent first');
+  assert.equal(alerts[0].postName, 'Stalls');
+  const cable = alerts[0].incident.id;
+
+  // Each volunteer sees only what they reported.
+  assert.equal((await fay.see()).reports.length, 1);
+  assert.equal((await gil.see()).reports.length, 0);
+  assert.equal((await call('POST', `/api/incidents/${cable}`, { action: 'take' })).code, 200);
+  assert.deepEqual([(await fay.see()).reports[0].status, (await fay.see()).reports[0].handler], ['handling', 'Olga']);
+  assert.equal((await call('POST', `/api/incidents/${cable}`, { action: 'solve', note: 'Taped down' })).code, 200);
+  assert.equal((await call('POST', `/api/incidents/${cable}`, { action: 'solve' })).code, 409);
+  const done = (await fay.see()).reports[0];
+  assert.deepEqual([done.status, done.solution], ['solved', 'Taped down']);
+  alerts = buildAlerts(await st(), Date.now()).filter(a => a.type === 'incident');
+  assert.equal(alerts.length, 1, 'solved problems leave the dashboard');
+  assert.equal((await call('POST', `/api/incidents/${cable}`, { action: 'reopen' })).code, 200);
+  assert.equal((await fay.see()).reports[0].status, 'handling');
+  assert.equal((await call('POST', `/api/incidents/${cable}`, { action: 'take' }, true)).code, 401, 'organizers only');
+});
+
+test('automatic filling: suggest, approve or ask for another, and in auto mode fill urgent gaps by itself', async () => {
+  const { plan } = await import('../shared/planner.js');
+  const e5 = (await call('POST', '/api/events', { name: 'Run', start: now - HOUR, end: now + 24 * HOUR })).id;
+  const st = () => call('GET', `/api/events/${e5}/state`);
+  assert.equal((await st()).event.fillMode, 'off');
+  assert.equal((await call('PATCH', `/api/events/${e5}`, { ...(await st()).event, fillMode: 'nonsense' })).code, 400);
+  const water = (await call('POST', `/api/events/${e5}/posts`, { name: 'Water' })).id;
+  await call('POST', `/api/posts/${water}/shifts`, { start: now + HOUR, end: now + 3 * HOUR, needed: 1 });
+  await call('POST', `/api/posts/${water}/shifts`, { start: now + 10 * HOUR, end: now + 12 * HOUR, needed: 1 });
+  const [soon, later] = (await st()).shifts;
+  const person = name => call('POST', `/api/events/${e5}/people`, { name, email: `${name.toLowerCase()}@run.test`, preferredPostId: name === 'Ivy' ? water : undefined });
+  await person('Hal'); await person('Ivy');
+
+  // Suggest: nothing changes by itself. The best change for the urgent gap is Ivy, who asked for Water.
+  assert.equal((await call('PATCH', `/api/events/${e5}`, { ...(await st()).event, fillMode: 'suggest' })).code, 200);
+  assert.equal((await call('POST', `/api/events/${e5}/autofill`)).code, 200);
+  assert.equal((await st()).assignments.length, 0, 'suggest never changes anything by itself');
+  let s = await st(), best = plan(s, Date.now()).find(r => r.shift.id === soon.id).option;
+  assert.equal(s.people.find(p => p.id === best.steps[0].personId).name, 'Ivy');
+  // Rejected: the next best is offered instead.
+  assert.equal((await call('POST', `/api/events/${e5}/fill-plan`, { shiftId: soon.id, sig: best.sig, answer: 'reject' })).code, 200);
+  s = await st();
+  const next = plan(s, Date.now()).find(r => r.shift.id === soon.id).option;
+  assert.equal(s.people.find(p => p.id === next.steps[0].personId).name, 'Hal');
+  assert.equal((await call('POST', `/api/events/${e5}/fill-plan`, { shiftId: soon.id, sig: best.sig, answer: 'approve' })).code, 409, 'a rejected change cannot be approved');
+  assert.equal((await call('POST', `/api/events/${e5}/fill-plan`, { shiftId: soon.id, sig: next.sig, answer: 'approve' })).code, 200);
+  s = await st();
+  const hal = s.people.find(p => p.name === 'Hal'), placed = s.assignments.find(a => a.personId === hal.id);
+  assert.deepEqual([placed.shiftId, placed.placedBy, placed.ack], [soon.id, 'suggested', false]);
+
+  // Hal sees it in his app and says no: the spot opens again and he is never proposed for it again.
+  const pass = await call('GET', `/api/public/pass/${hal.token}`, null, true);
+  assert.ok(pass.shifts.find(x => x.id === placed.id).placed);
+  assert.equal((await call('POST', `/api/public/pass/${hal.token}/placed`, { id: placed.id, answer: 'no' }, true)).code, 200);
+  s = await st();
+  assert.ok(!s.assignments.some(a => a.personId === hal.id));
+  // Ivy was rejected for this spot by the organizer and Hal said no himself, so nobody is left to propose.
+  assert.equal(plan(s, Date.now()).find(r => r.shift.id === soon.id).option, null);
+  await person('Jo');
+
+  // Auto: the urgent gap is filled by itself, with Jo, the one left. The gap ten hours away is only suggested. Jo confirms.
+  assert.equal((await call('PATCH', `/api/events/${e5}`, { ...(await st()).event, fillMode: 'auto' })).code, 200);
+  s = await st();
+  const jo = s.people.find(p => p.name === 'Jo'), auto = s.assignments.filter(a => a.placedBy === 'auto');
+  assert.deepEqual(auto.map(a => [a.shiftId, a.personId]), [[soon.id, jo.id]]);
+  assert.ok(!s.assignments.some(a => a.shiftId === later.id), 'gaps that are not urgent wait for approval');
+  assert.match(s.autoNews[0].text, /Jo takes Water/);
+  assert.equal((await call('POST', `/api/public/pass/${jo.token}/placed`, { id: auto[0].id, answer: 'yes' }, true)).code, 200);
+  assert.equal((await st()).assignments.find(a => a.id === auto[0].id).ack, true);
+
+  // Removed by an organizer: automatic filling does not put him straight back.
+  assert.equal((await call('DELETE', `/api/assignments/${auto[0].id}`)).code, 200);
+  assert.ok(!(await st()).assignments.some(a => a.personId === jo.id && a.shiftId === soon.id));
+});
+
 test('rewards follow verified attendance, corrections and privacy', async () => {
   const e3 = (await call('POST', '/api/events', { name: 'Run', start: now - 10 * HOUR, end: now - HOUR })).id;
   const p3 = (await call('POST', `/api/events/${e3}/posts`, { name: 'Finish' })).id;

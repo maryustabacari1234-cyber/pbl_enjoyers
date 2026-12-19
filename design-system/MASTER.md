@@ -11,7 +11,8 @@ Friendly, calm and easy to read. Tokens live at the top of `public/style.css`.
 5. **Show, then tell.** The schedule uses position, colour and faces. Names and details appear on hover or tap, not all at once.
 6. **Order by urgency**: state of the event, then what to do next, then all posts.
 7. **Something came up is the one red button.** A filled red button only starts an urgent alert; the alert, the call for help and the calendar chip use the same red as Critical. The reason is for organizers only.
-8. **Friendly, not silly.** Short and warm wording; no jokes where something is wrong.
+8. **Motion lives on the sign-in art only.** The faces tell the headline once (arrive, the open spot is filled, the worried face cheers up), then the whole team starts bouncing for joy and never stops: one shared beat (.66s) with squash and stretch, each face its own height and lean, phased diagonally so it moves like one team, with a ground shadow that shrinks in the air, and every couple of seconds one face leaps higher. Layers keep the motions apart: the cell enters, .jump bounces, the face itself leaps when clicked. They also blink now and then, follow the pointer with their eyes and close them while a password is typed. Clicking a face makes it jump with squash and stretch and ring its own glockenspiel note (major pentatonic, so any order sounds right); the others answer in a ripple and a note floats up. Signing in, the team cheers you in, with a chord only if sound was already started by a click. No sound ever plays without a click. Transform and opacity only, one easing curve, and the markup is the finished picture so reduced motion shows it straight away. The app itself stays still.
+9. **Friendly, not silly.** Short and warm wording; no jokes where something is wrong.
 
 ## Foundations
 
