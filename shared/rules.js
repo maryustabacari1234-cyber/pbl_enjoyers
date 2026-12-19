@@ -99,6 +99,9 @@ export function buildAlerts(state, now) {
       if (isLate(a, shift, now)) {
         out.push({ ...base, key: `late-${a.id}`, type: 'late', level: st.level === 'red' ? 'red' : 'yellow', assignmentId: a.id, person: p, minutes: Math.floor((now - dueAt(a, shift)) / MIN) });
       }
+      if (a.wantsCover && !a.checkedInAt && !a.noShow && st.phase === 'upcoming') {
+        out.push({ ...base, key: `cover-${a.id}`, type: 'cover', level: 'yellow', assignmentId: a.id, person: p });
+      }
       if (isPresent(a) && now >= shift.end + FORGOTTEN) {
         out.push({ ...base, key: `out-${a.id}`, type: 'forgotten', level: 'none', assignmentId: a.id, person: p });
       }

@@ -56,10 +56,14 @@ export function openDb(file) {
   const raw = new DatabaseSync(file);
   raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
   raw.exec(SCHEMA);
-  // Databases created before the import feature lack this column.
-  if (!raw.prepare('PRAGMA table_info(people)').all().some(c => c.name === 'avail_text')) {
-    raw.exec("ALTER TABLE people ADD COLUMN avail_text TEXT NOT NULL DEFAULT ''");
-  }
+  // Columns added after the first version, so older databases keep working.
+  for (const [table, column, type] of [
+    ['people', 'avail_text', "TEXT NOT NULL DEFAULT ''"],
+    ['people', 'pass', "TEXT NOT NULL DEFAULT ''"],               // volunteer password hash, empty = link only
+    ['events', 'info', "TEXT NOT NULL DEFAULT ''"],                // what volunteers should know
+    ['events', 'self_signup', 'INTEGER NOT NULL DEFAULT 1'],       // may volunteers choose their own shifts
+    ['assignments', 'wants_cover', 'INTEGER NOT NULL DEFAULT 0'],  // asked for a replacement, still responsible
+  ]) if (!raw.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === column)) raw.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   const cache = new Map();
   const st = sql => cache.get(sql) || (cache.set(sql, raw.prepare(sql)), cache.get(sql));
   const db = {
@@ -83,10 +87,10 @@ export function openDb(file) {
     const shifts = db.all(`SELECT s.id, s.post_id AS postId, s.start, s.end, s.needed FROM shifts s
       JOIN posts p ON p.id = s.post_id WHERE p.event_id = ? ORDER BY s.start, s.id`, eventId);
     const people = db.all(`SELECT id, name, email, phone, status, preferred_post_id AS preferredPostId,
-      avail_start AS availStart, avail_end AS availEnd, avail_text AS availText, notes, token, created
+      avail_start AS availStart, avail_end AS availEnd, avail_text AS availText, notes, token, created, pass <> '' AS hasLogin
       FROM people WHERE event_id = ? ORDER BY name COLLATE NOCASE`, eventId);
     const assignments = db.all(`SELECT a.id, a.shift_id AS shiftId, a.person_id AS personId,
-      a.checked_in_at AS checkedInAt, a.checked_out_at AS checkedOutAt, a.no_show AS noShow, a.created
+      a.checked_in_at AS checkedInAt, a.checked_out_at AS checkedOutAt, a.no_show AS noShow, a.created, a.wants_cover AS wantsCover
       FROM assignments a JOIN people p ON p.id = a.person_id WHERE p.event_id = ? ORDER BY a.id`, eventId);
     const busy = db.all(`SELECT me.id AS personId, s.start, s.end, po.name || ' (' || e.name || ')' AS label
       FROM people me JOIN people other ON other.email = me.email AND other.event_id <> me.event_id
@@ -95,9 +99,9 @@ export function openDb(file) {
       WHERE me.event_id = ? AND s.end > ? AND s.start < ?`, eventId, e.start, e.end);
     for (const p of people) p.busy = busy.filter(b => b.personId === p.id).map(({ start, end, label }) => ({ start, end, label }));
     return {
-      event: { id: e.id, name: e.name, location: e.location, start: e.start, end: e.end, slug: e.slug, applyOpen: !!e.apply_open },
+      event: { id: e.id, name: e.name, location: e.location, start: e.start, end: e.end, slug: e.slug, applyOpen: !!e.apply_open, selfSignup: !!e.self_signup, info: e.info },
       posts, shifts, people,
-      assignments: assignments.map(a => ({ ...a, noShow: !!a.noShow })),
+      assignments: assignments.map(a => ({ ...a, noShow: !!a.noShow, wantsCover: !!a.wantsCover })),
     };
   };
 

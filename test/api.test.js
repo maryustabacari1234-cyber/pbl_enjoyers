@@ -168,3 +168,64 @@ test('import previews, skips bad rows and keeps availability wording', async () 
   const again = await go(false);
   assert.equal(again.code, 409, 'importing the same file twice adds nobody');
 });
+
+test('volunteers choose shifts, find a replacement and stay within their rights', async () => {
+  const e2 = (await call('POST', '/api/events', { name: 'Picnic', start: now, end: now + 48 * HOUR, info: 'Bring water' })).id;
+  const st = () => call('GET', `/api/events/${e2}/state`);
+  const p2 = (await call('POST', `/api/events/${e2}/posts`, { name: 'Grill', notes: 'Aprons inside' })).id;
+  for (const h of [10, 12]) await call('POST', `/api/posts/${p2}/shifts`, { start: now + h * HOUR, end: now + (h + 4) * HOUR, needed: 1 });
+  const [s1, s2] = (await st()).shifts.map(s => s.id), { slug } = (await st()).event;
+  const join = async (name, password) => {
+    const x = await call('POST', `/api/public/apply/${slug}`, { name, email: `${name.split(' ')[0].toLowerCase()}@picnic.test`, phone: '555-0199', password }, true);
+    return { t: x.token, code: x.code, do: (path, b) => call('POST', `/api/public/pass/${x.token}/${path}`, b, true), see: () => call('GET', `/api/public/pass/${x.token}`, null, true) };
+  };
+  assert.equal((await join('Weak One', 'short')).code, 400);
+  const ana = await join('Ana Pop', 'volunteer-test'), bo = await join('Bo Lind');
+
+  // Waiting for approval: nothing about the event's people or shifts, and nothing to take.
+  assert.deepEqual((await ana.see()).calendar, []);
+  assert.equal((await ana.do('take', { shiftId: s1 })).code, 403);
+  await call('POST', `/api/events/${e2}/review`, { ids: (await st()).people.map(p => p.id), status: 'approved' });
+
+  assert.equal((await ana.do('take', { shiftId: s1 })).code, 200);
+  assert.equal((await ana.do('take', { shiftId: s1 })).code, 409);              // already on it
+  assert.equal((await ana.do('take', { shiftId: s2 })).code, 409);              // overlaps
+  assert.equal((await ana.do('take', { shiftId: shift })).code, 409);           // another event's shift
+  const seen = await bo.see(), raw = JSON.stringify(seen);
+  assert.equal(seen.event.info, 'Bring water');
+  assert.equal(seen.calendar[0].team[0].name, 'Ana P.');
+  for (const secret of ['Pop', 'ana@picnic.test', '555-0199', ana.t]) assert.ok(!raw.includes(secret), secret);
+  assert.equal((await bo.do('take', { shiftId: s1 })).error, 'This shift is full');
+
+  // Replacement: only once asked for, only by the owner, and only one person gets it.
+  const a = (await st()).assignments[0].id;
+  assert.equal((await bo.do('take', { takeOver: a })).code, 409);
+  assert.equal((await bo.do('cover', { id: a, want: true })).code, 404);
+  assert.equal((await ana.do('cover', { id: a, want: true })).code, 200);
+  assert.equal((await st()).assignments[0].wantsCover, true);
+  assert.equal((await bo.do('take', { takeOver: a })).code, 200);
+  assert.equal((await bo.do('take', { takeOver: a })).code, 409);
+  assert.equal((await ana.see()).shifts.length, 0);
+  assert.match((await call('GET', `/api/events/${e2}/activity`)).list[0].text, /took over from Ana Pop at Grill/);
+
+  // Organizers can switch self-service off.
+  const ev2 = (await st()).event;
+  await call('PATCH', `/api/events/${e2}`, { ...ev2, selfSignup: false });
+  assert.equal((await st()).event.info, 'Bring water');
+  assert.equal((await ana.do('take', { shiftId: s2 })).code, 403);
+
+  // Signing in, changing the password and resetting access.
+  const login = password => call('POST', '/api/public/login', { email: 'ana@picnic.test', password }, true);
+  assert.equal((await login('wrong-password')).code, 401);
+  assert.equal((await login('volunteer-test')).passes[0].token, ana.t);
+  assert.equal((await call('POST', '/api/login', { email: 'ana@picnic.test', password: 'volunteer-test' }, true)).code, 401);
+  assert.equal((await ana.do('password', { password: 'another-test', current: 'nope' })).code, 403);
+  assert.equal((await ana.do('password', { password: 'another-test', current: 'volunteer-test' })).code, 200);
+  assert.equal((await bo.do('password', { password: 'bo-first-test' })).code, 200);
+  const id = (await st()).people.find(p => p.name === 'Ana Pop').id;
+  assert.equal((await call('POST', `/api/people/${id}/reset-access`, {}, true)).code, 401);
+  assert.equal((await call('POST', `/api/people/${id}/reset-access`)).code, 200);
+  assert.equal((await ana.see()).code, 404);
+  assert.equal((await login('another-test')).code, 401);
+  assert.ok(!JSON.stringify(await st()).includes('"pass"'));
+});

@@ -1,8 +1,9 @@
-import { $, html, api, clock, day, sameDay, span, when, duration, toInput, fromInput, withTimes, toast, openDialog, ask, onSubmit, drawQr, loadScanner, copy, mark, face, gateArt } from './lib.js';
+import { $, html, api, clock, day, sameDay, span, when, duration, toInput, fromInput, withTimes, toast, openDialog, ask, onSubmit, drawQr, loadScanner, copy, mark, face, gateArt, passwordField, wirePassword } from './lib.js';
 import { HOUR, MIN, EARLY, LABEL, shiftStatus, postStatus, byUrgency, buildAlerts, checkAssign, candidates, covers, phase, isPresent, isLate, dueAt, assignedHours, relevantAssignment, unclear } from '/shared/rules.js';
 import { decode, parseCsv, guessFields, toPeople, FIELDS } from '/shared/csv.js';
 import { applyPage, passPage } from './volunteer.js';
 import { icon } from './icons.js';
+import { calendar, daySwitch, eventDays, onDay, tile as tileOf } from './calendar.js';
 
 const app = $('#app');
 const VIEWS = { dashboard: 'Dashboard', schedule: 'Schedule', checkin: 'Check-in', volunteers: 'Volunteers', history: 'History' };
@@ -20,7 +21,7 @@ const badge = (level, label = LABEL[level]) => html`<span class="badge ${level}"
 const MOOD = { here: 'happy', late: 'worried', gone: 'away', left: 'away' };
 const avatar = (name, kind = '') => html`<span class="av ${kind}" aria-hidden="true">${face(name, MOOD[kind])}</span>`;
 /** Each post keeps one colour on every screen. */
-const tile = post => html`<span class="tile c${S.ev.posts.findIndex(p => p.id === post.id) % 6}" aria-hidden="true">${[...post.name.trim()][0].toUpperCase()}</span>`;
+const tile = post => tileOf(post.name, S.ev.posts.findIndex(p => p.id === post.id));
 const kindOf = (a, shift) => (a.noShow ? 'gone' : isPresent(a) ? 'here' : a.checkedOutAt ? 'left' : isLate(a, shift, Date.now()) ? 'late' : 'due');
 
 /** One face per spot: smiling with a tick = here, plain = expected, worried = late, dashed and empty = open. */
@@ -40,6 +41,7 @@ function attendance(a, shift) {
   if (a.checkedOutAt) return { text: `Left ${clock(a.checkedOutAt)}`, cls: '' };
   if (a.checkedInAt) return { text: `Here since ${clock(a.checkedInAt)}`, cls: 'ok' };
   if (isLate(a, shift, now)) return { text: `${duration(now - dueAt(a, shift))} late`, cls: 'bad' };
+  if (a.wantsCover && phase(shift, now) === 'upcoming') return { text: 'Wants a replacement', cls: 'warn' };
   return { text: phase(shift, now) === 'ended' ? 'Not recorded' : 'Expected', cls: '' };
 }
 function personActions(a, shift) {
@@ -102,6 +104,7 @@ function alertRow(a) {
   const v = {
     gap: () => ['user-plus', `${a.postName} needs ${plural(a.open, 'more person', 'more people')}`, `${when(shift.start, shift.end)}, ${a.phase === 'live' ? 'under way' : `starts in ${duration(shift.start - Date.now())}`}`, b('shift', a.shiftId, 'Find people', 'primary')],
     late: () => ['clock', `${a.person.name} is ${duration(a.minutes * MIN)} late`, where, [b('replace', a.assignmentId, 'Replace', 'primary'), b('in', a.assignmentId, 'Check in'), tel]],
+    cover: () => ['repeat-2', `${a.person.name} wants a replacement`, where, [b('replace', a.assignmentId, 'Replace', 'primary'), tel]],
     forgotten: () => ['log-out', `${a.person.name} is still checked in`, `${where} has ended`, b('out', a.assignmentId, 'Check out', 'primary')],
     empty: () => ['calendar-plus', `${a.postName} has no shifts`, 'Nobody can be scheduled there yet', b('new-shift', a.postId, 'Add shifts', 'primary')],
     pending: () => ['inbox', `${plural(a.count, 'application')} to review`, 'Approved volunteers can be scheduled', b('review-pending', '', 'Review', 'primary')],
@@ -131,41 +134,26 @@ function postCard(r) {
 function schedule() {
   const { event, posts, shifts, people } = S.ev, now = Date.now();
   if (!posts.length) return empty('calendar-range', 'No posts to schedule yet', 'Add a post and its shifts first, then choose who works on them.', html`<button class="primary big" data-act="new-post">${icon('plus')}Add a post</button>`);
-  const startOf = t => new Date(t).setHours(0, 0, 0, 0);
-  const days = [];
-  for (const d = new Date(startOf(event.start)); d.getTime() < event.end; d.setDate(d.getDate() + 1)) days.push(d.getTime());
-  // A shift belongs to the day it starts on. Skip a last "day" that is only the end of the night before.
-  const last = days.at(-1);
-  if (days.length > 1 && event.end - last <= 6 * HOUR && !shifts.some(s => startOf(s.start) === last)) days.pop();
-  const key = days.includes(S.day) ? S.day : days.filter(d => d <= now).at(-1) ?? days[0];
-  const all = shifts.filter(s => startOf(s.start) === key).map(s => ({ s, st: shiftStatus(s, S.ev.assignments, now) })).sort((a, b) => a.s.start - b.s.start);
-  const gaps = all.filter(x => x.st.open), shown = S.only ? gaps : all;
-  const cols = S.only ? posts.filter(p => gaps.some(x => x.s.postId === p.id)) : posts;
-  const lo = all.length ? Math.min(...all.map(x => x.s.start)) : Math.max(key, event.start), hi = all.length ? Math.max(...all.map(x => x.s.end)) : lo + 8 * HOUR;
-  const from = Math.floor(lo / HOUR) * HOUR, hours = Math.max(1, Math.ceil((hi - from) / HOUR)), at = t => (t - from) / HOUR;
+  const { days, key } = eventDays(event, shifts, S.day, now);
+  const all = onDay(shifts, key), gaps = all.filter(s => shiftStatus(s, S.ev.assignments, now).open), shown = S.only ? gaps : all;
+  const cols = S.only ? posts.filter(p => gaps.some(s => s.postId === p.id)) : posts;
   const picked = S.picked && byId(people, S.picked);
   const list = !S.bench ? [] : people.filter(p => p.status === 'approved' && p.name.toLowerCase().includes(S.pq.toLowerCase()))
     .map(p => ({ p, h: assignedHours(S.ev, p.id) })).sort((a, b) => a.h - b.h || a.p.name.localeCompare(b.p.name));
   return html`<div class="head page"><h1>Schedule</h1>
-    ${days.length > 1 ? html`<div class="seg" role="group" aria-label="Day">${days.map(d => html`<button data-act="day" data-id="${d}" aria-pressed="${d === key}">${sameDay(d, now) ? 'Today' : day(d)}</button>`)}</div>` : html`<span class="lead">${sameDay(key, now) ? 'Today' : day(key)}</span>`}
+    ${daySwitch(days, key, now, day, (d, on, label) => html`<button data-act="day" data-id="${d}" aria-pressed="${on}">${label}</button>`)}
     <div class="calbar"><button class="tog" data-act="only" data-id="${S.only ? 0 : 1}" aria-pressed="${S.only}"><i class="av open" aria-hidden="true"></i>Needs people<b>${gaps.length}</b></button><button class="tog people" data-act="bench" aria-pressed="${!!S.bench}">${icon('users', 18)}People</button></div></div>
   ${picked ? html`<p class="tip on">${avatar(picked.name)}<b>Where should ${picked.name.split(' ')[0]} go?</b><button class="sm" data-act="pick" data-id="${picked.id}">Cancel</button></p>` : ''}
   <div class="sched ${S.bench ? 'with' : ''}">
-    ${S.only && !gaps.length ? html`<p class="calm good">${face(event.name, 'happy')}Every spot has someone.</p>` : html`<div class="cal" id="board" tabindex="0" aria-label="Calendar" style="--n:${cols.length};--hours:${hours}">
-      <div class="corner"></div>${cols.map(p => html`<div class="colhead">${tile(p)}<b>${p.name}</b><button class="quiet" data-act="new-shift" data-id="${p.id}" aria-label="Add a shift to ${p.name}" title="Add a shift">${icon('plus', 16)}</button></div>`)}
-      <div class="axis" aria-hidden="true">${Array.from({ length: hours }, (_, i) => html`<span style="top:calc(${i} * var(--hh))">${clock(from + i * HOUR)}</span>`)}${now > from && at(now) < hours ? html`<em style="top:calc(${at(now).toFixed(3)} * var(--hh))">${clock(now)}</em>` : ''}</div>
-      ${cols.map(p => {
-        const ends = [], mine = shown.filter(x => x.s.postId === p.id).map(x => { let l = ends.findIndex(e => e <= x.s.start); if (l < 0) l = ends.length; ends[l] = x.s.end; return { ...x, l }; });
-        return html`<div class="col">${mine.map(x => calBlock(x.s, x.st, picked, `top:calc(${at(x.s.start)} * var(--hh));height:calc(${(x.s.end - x.s.start) / HOUR} * var(--hh));left:${(x.l / ends.length) * 100}%;width:${100 / ends.length}%`))}</div>`;
-      })}
-      ${now > from && at(now) < hours ? html`<i class="now" style="top:calc(var(--headh) + ${at(now).toFixed(3)} * var(--hh))"></i>` : ''}</div>`}
+    ${S.only && !gaps.length ? html`<p class="calm good">${face(event.name, 'happy')}Every spot has someone.</p>` : calendar({ event, key, all, shown, posts: cols, now, block: (s, style) => calBlock(s, picked, style),
+      head: p => html`${tile(p)}<b>${p.name}</b><button class="quiet" data-act="new-shift" data-id="${p.id}" aria-label="Add a shift to ${p.name}" title="Add a shift">${icon('plus', 16)}</button>` })}
     ${S.bench ? html`<aside class="panel bench"><label><span class="sr">Search people</span><span class="search">${icon('search', 18)}<input id="pq" type="search" placeholder="Drag someone in" value="${S.pq}" data-input="pq"></span></label>
       <ul class="plain">${list.map(({ p, h }) => html`<li><button class="chip" draggable="true" data-act="pick" data-id="${p.id}" data-person="${p.id}" aria-pressed="${S.picked === p.id}" title="${h ? `${+h.toFixed(1)} h scheduled` : 'No shifts yet'}">${avatar(p.name)}<b>${p.name}</b>${h ? '' : html`<span>Free</span>`}</button></li>`)}</ul>
       ${list.length ? '' : html`<p class="hint">${S.pq ? 'No match.' : 'No approved volunteers yet.'}</p>`}</aside>` : ''}</div>
   <ul class="key" aria-hidden="true"><li><i class="av here"></i>Here</li><li><i class="av late"></i>Late</li><li><i class="av open"></i>Free spot</li></ul>`;
 }
-function calBlock(s, st, picked, style) {
-  const now = Date.now(), post = postOf(s), ended = st.phase === 'ended';
+function calBlock(s, picked, style) {
+  const now = Date.now(), st = shiftStatus(s, S.ev.assignments, now), post = postOf(s), ended = st.phase === 'ended';
   const why = picked && checkAssign(S.ev, picked, s, now).blocks;
   const mine = S.ev.assignments.filter(a => a.shiftId === s.id).map(a => ({ a, p: byId(S.ev.people, a.personId) }));
   const open = ended ? 0 : st.open, label = `${post.name}, ${when(s.start, s.end)}. ${st.reason}. ${mine.map(({ a, p }) => `${p.name}, ${attendance(a, s).text}`).join('. ')}`;
@@ -344,7 +332,7 @@ function personPanel(id) {
       <p><a href="mailto:${p.email}">${p.email}</a>${p.phone && html`<br><a href="tel:${p.phone}">${p.phone}</a>`}</p>
       <p>Prefers: ${prefName(p)}<br>Available: ${availability(p)}</p>${p.notes && html`<p class="note">${p.notes}</p>`}
       <h3>Shifts</h3>${mine.length ? html`<ul class="roster">${mine.map(({ a, s }) => html`<li><div class="who col"><button class="link" data-act="shift" data-id="${s.id}">${postOf(s).name}</button><span class="hint">${when(s.start, s.end)}, ${attendance(a, s).text}</span></div></li>`)}</ul>` : html`<p class="hint">Not scheduled yet.</p>`}
-      ${p.status === 'approved' ? html`<h3>Check-in pass</h3><div class="qr" data-qr="${p.token}"></div><button data-act="copy-pass" data-id="${p.id}">${icon('copy', 18)}Copy pass link</button><p class="hint">Send this link to ${p.name}. It shows their shifts and QR code.</p>` : ''}
+      ${p.status === 'approved' ? html`<h3>Check-in pass</h3><div class="qr" data-qr="${p.token}"></div><button data-act="copy-pass" data-id="${p.id}">${icon('copy', 18)}Copy personal link</button><button class="quiet" data-act="reset-access" data-id="${p.id}">New link</button><p class="hint">The link opens ${p.name}'s own volunteer page. ${p.hasLogin ? 'They can also sign in with their email and password.' : 'They can set a password there to sign in without the link.'}</p>` : ''}
       <footer class="row"><button data-act="edit-person" data-id="${p.id}">Edit</button>${p.status !== 'approved' ? html`<button class="primary" data-act="approve" data-id="${p.id}">Approve</button>` : ''}${p.status !== 'declined' ? html`<button class="danger" data-act="decline" data-id="${p.id}">Decline</button>` : ''}</footer>`;
   });
   paintQr();
@@ -366,9 +354,11 @@ function form(title, fields, submit, save, extra = '') {
 const times = (s, e) => html`<div class="two"><label>Starts<input type="datetime-local" name="start" required value="${toInput(s)}"></label><label>Ends<input type="datetime-local" name="end" required value="${toInput(e)}"></label></div>`;
 function eventForm(e) {
   const t = new Date(); t.setDate(t.getDate() + 7); t.setHours(9, 0, 0, 0);
-  form(e ? 'Edit event' : 'New event', html`<label>Name<input name="name" required maxlength="120" value="${e?.name}"></label><label>Location<input name="location" maxlength="120" value="${e?.location}"></label>${times(e?.start ?? t.getTime(), e?.end ?? t.getTime() + 8 * HOUR)}`,
+  form(e ? 'Edit event' : 'New event', html`<label>Name<input name="name" required maxlength="120" value="${e?.name}"></label><label>Location<input name="location" maxlength="120" value="${e?.location}"></label>${times(e?.start ?? t.getTime(), e?.end ?? t.getTime() + 8 * HOUR)}
+    <label>Information for volunteers <span class="opt">who to call, what to bring, where to park</span><textarea name="info" rows="4" maxlength="4000">${e?.info}</textarea></label>
+    <label class="check"><input type="checkbox" name="selfSignup" ${!e || e.selfSignup ? 'checked' : ''}><span>Volunteers can choose their own shifts<span class="opt">Approved volunteers take free spots and replace each other. You can still change everything.</span></span></label>`,
     e ? 'Save' : 'Create event', async f => {
-      const r = await api(e ? 'PATCH' : 'POST', e ? `/events/${e.id}` : '/events', { ...f, start: fromInput(f.start), end: fromInput(f.end) });
+      const r = await api(e ? 'PATCH' : 'POST', e ? `/events/${e.id}` : '/events', { ...f, start: fromInput(f.start), end: fromInput(f.end), selfSignup: f.selfSignup === 'on' });
       S.events = await api('GET', '/events');
       if (!e) { await selectEvent(r.id); go('dashboard'); }
     }, e ? html`<button type="button" class="danger" data-act="del-event">Delete event</button>` : '');
@@ -550,7 +540,12 @@ const ACT = {
   'review-pending': () => { S.vf = 'pending'; go('volunteers'); return false; },
   'apply-open': () => api('PATCH', `/events/${S.ev.event.id}`, { applyOpen: !S.ev.event.applyOpen }),
   'copy-apply': async () => { await copy(`${location.origin}/apply/${S.ev.event.slug}`, 'Application link'); return false; },
-  'copy-pass': async id => { await copy(`${location.origin}/pass/${byId(S.ev.people, id).token}`, 'Pass link'); return false; },
+  'reset-access': async id => {
+    const p = byId(S.ev.people, id);
+    if (!await ask(`Give ${p.name} a new link?`, 'Their current link, QR code and password stop working. Send them the new link afterwards.', 'Make a new link', true)) return false;
+    await api('POST', `/people/${id}/reset-access`); toast(`${p.name} has a new personal link`);
+  },
+  'copy-pass': async id => { await copy(`${location.origin}/pass/${byId(S.ev.people, id).token}`, 'Personal link'); return false; },
   scan: () => { scan(); return false; },
   'post-history': id => { S.hp = String(id); S.hq = S.hk = ''; go('history'); return false; },
   'more-log': async () => { await loadLog(true); return false; },
@@ -641,8 +636,8 @@ function shell() {
   return html`<a class="skip" href="#main">Skip to content</a><header class="side">
     <a class="brand" href="/e/${event.id}/dashboard" data-view="dashboard">${mark()}<span>Volunteer desk</span></a>
     <label class="ev"><span>Event</span><select id="event" data-change="event">${S.events.map(e => html`<option value="${e.id}" ${e.id === event.id ? 'selected' : ''}>${e.name}</option>`)}</select></label>
-    <nav aria-label="Main">${Object.entries(VIEWS).map(([k, l]) => html`<a href="/e/${event.id}/${k}" data-view="${k}" ${k === S.view ? html`aria-current="page"` : ''}>${icon(VIEW_ICON[k], 22)}<span>${l}</span>${note[k] || ''}</a>`)}</nav>
-    <details class="menu"><summary>${avatar(S.user.name)}<span>${S.user.name}</span></summary><div><button data-act="edit-event">${icon('pencil', 18)}Edit this event</button><button data-act="new-event">${icon('plus', 18)}New event</button><button data-act="team">${icon('users', 18)}Organizers</button><button data-act="theme">${icon('sun-moon', 18)}${isDark() ? 'Light theme' : 'Dark theme'}</button><button class="apart" data-act="logout">${icon('log-out', 18)}Sign out</button></div></details></header>
+    <nav aria-label="Main">${Object.entries(VIEWS).map(([k, l]) => html`<a href="/e/${event.id}/${k}" data-view="${k}" class="${k === 'checkin' ? 'mid' : ''}" ${k === S.view ? html`aria-current="page"` : ''}>${icon(VIEW_ICON[k], 22)}<span>${l}</span>${note[k] || ''}</a>`)}</nav>
+    <details class="menu"><summary>${avatar(S.user.name)}<span>${S.user.name}<small class="role">Organizer</small></span></summary><div><button data-act="edit-event">${icon('pencil', 18)}Edit this event</button><button data-act="new-event">${icon('plus', 18)}New event</button><button data-act="team">${icon('users', 18)}Organizers</button><button data-act="theme">${icon('sun-moon', 18)}${isDark() ? 'Light theme' : 'Dark theme'}</button><button class="apart" data-act="logout">${icon('log-out', 18)}Sign out</button></div></details></header>
     <div class="stage">${S.offline ? html`<p class="offline" role="alert">${icon('wifi-off', 20)}Connection lost. You are seeing the last known state. Reconnecting…</p>` : ''}
     <main id="main" tabindex="-1">${{ dashboard, schedule, volunteers, checkin, history: history_ }[S.view]()}</main></div>`;
 }
@@ -723,18 +718,27 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && S.
 window.addEventListener('popstate', () => { if (S.ev) start(); });
 
 function accountPage(setup) {
-  app.innerHTML = html`<div class="gate">${gateArt('Every post covered.', 'See who is here, who is late and what needs you next.')}
-    <main class="gate-form"><h1>${setup ? 'Create the first organizer account' : 'Sign in'}</h1>${setup ? html`<p class="lead">You can add more organizers later.</p>` : ''}
-    <form>${setup ? html`<label>Your name<input name="name" required maxlength="120" autocomplete="name"></label>` : ''}<label>Email<input name="email" type="email" required autocomplete="username"></label>
-    <div class="field"><label for="pw">Password${setup ? html` <span class="opt">at least 8 characters</span>` : ''}</label><div class="pw"><input id="pw" name="password" type="password" required ${setup ? html`minlength="8" autocomplete="new-password"` : html`autocomplete="current-password"`}><button type="button" data-show aria-pressed="false">Show</button></div></div>
-    <p class="error" role="alert"></p><button class="primary big" type="submit">${setup ? 'Create account' : 'Sign in'}</button></form></main></div>`;
-  $('[data-show]').onclick = e => {
-    const show = $('#pw').type === 'password';
-    $('#pw').type = show ? 'text' : 'password';
-    e.target.textContent = show ? 'Hide' : 'Show';
-    e.target.setAttribute('aria-pressed', show);
+  const wantsDesk = ['e', 'checkin'].includes(location.pathname.split('/')[1]);
+  let role = setup || wantsDesk ? 'organizer' : localStorage.getItem('role') || 'volunteer';
+  const draw = () => {
+    const org = role === 'organizer';
+    app.innerHTML = html`<div class="gate">${org ? gateArt('Every post covered.', 'See who is here, who is late and what needs you next.') : gateArt('Glad you are here.', 'Choose your shifts, see the plan and show your code at the door.')}
+      <main class="gate-form"><h1>${setup ? 'Create the first organizer account' : 'Sign in'}</h1>${setup ? html`<p class="lead">You can add more organizers later.</p>` : html`<div class="roles" role="group" aria-label="Who are you?">
+        <button data-role="volunteer" aria-pressed="${!org}">${face('Iris', 'happy')}<b>Volunteer</b><span>My shifts and calendar</span></button><button data-role="organizer" aria-pressed="${org}">${face('Gia', 'happy')}<b>Organizer</b><span>Plan and run the event</span></button></div>`}
+      <form>${setup ? html`<label>Your name<input name="name" required maxlength="120" autocomplete="name"></label>` : ''}<label>Email<input name="email" type="email" required autocomplete="username"></label>
+      ${passwordField(setup)}
+      <p class="error" role="alert"></p><button class="primary big" type="submit">${setup ? 'Create account' : `Sign in as ${org ? 'an organizer' : 'a volunteer'}`}</button></form>
+      ${setup || org ? '' : html`<p class="hint">No password yet? Open the personal link your organizer sent you and set one there. To apply, ask the organizer for the application link.</p>`}</main></div>`;
+    wirePassword(app);
+    app.querySelectorAll('[data-role]').forEach(b => { b.onclick = () => { const mail = $('[name=email]').value; role = b.dataset.role; localStorage.setItem('role', role); draw(); $('[name=email]').value = mail; $(`[data-role=${role}]`).focus(); }; });
+    onSubmit($('form'), async f => {
+      if (setup || org) { await api('POST', setup ? '/setup' : '/login', f); return start(); }
+      const { passes } = await api('POST', '/public/login', f);
+      if (passes.length === 1) { location.href = `/pass/${passes[0].token}`; return; }
+      $('.gate-form').innerHTML = html`<h1>Which event?</h1>${passes.map(p => html`<a class="btn big" href="/pass/${p.token}">${p.name}<span class="hint">${day(p.start)}</span></a>`)}`;
+    });
   };
-  onSubmit($('form'), async f => { await api('POST', setup ? '/setup' : '/login', f); await start(); });
+  draw();
 }
 async function start() {
   const [, a, b, c] = location.pathname.split('/');

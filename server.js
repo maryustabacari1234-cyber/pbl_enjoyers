@@ -4,7 +4,7 @@ import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypt
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { extname, join, sep } from 'node:path';
 import { openDb } from './db.js';
-import { HOUR, EARLY, MIN, checkAssign, candidates, findClash, phase, covers } from './shared/rules.js';
+import { HOUR, EARLY, MIN, checkAssign, candidates, findClash, phase, covers, isPresent } from './shared/rules.js';
 import { plain } from './shared/csv.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
@@ -62,6 +62,7 @@ function checkPass(p, stored) {
   return timingSafeEqual(scryptSync(p, salt, 64), hash);
 }
 const DUMMY = hashPass(token());
+const strong = p => need(typeof p === 'string' && p.length >= 8 && p.length <= 200, 'Use a password of at least 8 characters');
 // Rendered in the reader's own time zone by the client.
 const span = s => `[[${s.start}|${s.end}]]`;
 
@@ -91,7 +92,7 @@ export function createApp(db) {
   }
   function addUser(b) {
     const name = str(b.name, 'Name'), mail = email(b.email);
-    need(typeof b.password === 'string' && b.password.length >= 8 && b.password.length <= 200, 'Use a password of at least 8 characters');
+    strong(b.password);
     need(!db.get('SELECT 1 FROM users WHERE email = ?', mail), 'That email already has an account', 409);
     return db.insert('INSERT INTO users (name, email, pass) VALUES (?,?,?)', name, mail, hashPass(b.password));
   }
@@ -141,11 +142,12 @@ export function createApp(db) {
   route('POST', '/api/team', c => ({ id: addUser(c.body) }));
 
   // ---- events ----
-  const eventBody = b => ({ name: str(b.name, 'Event name'), location: str(b.location, 'Location', { optional: true }), ...range(b) });
+  const eventBody = (b, old = { info: '', selfSignup: true }) => ({ name: str(b.name, 'Event name'), location: str(b.location, 'Location', { optional: true }), ...range(b),
+    info: b.info === undefined ? old.info : str(b.info, 'Information', { optional: true, max: 4000 }), selfSignup: typeof b.selfSignup === 'boolean' ? b.selfSignup : old.selfSignup });
   route('GET', '/api/events', () => db.all('SELECT id, name, location, start, end FROM events ORDER BY start DESC'));
   route('POST', '/api/events', c => {
     const e = eventBody(c.body);
-    const id = db.insert('INSERT INTO events (name, location, start, end, slug) VALUES (?,?,?,?,?)', e.name, e.location, e.start, e.end, token(9));
+    const id = db.insert('INSERT INTO events (name, location, start, end, slug, info, self_signup) VALUES (?,?,?,?,?,?,?)', e.name, e.location, e.start, e.end, token(9), e.info, e.selfSignup ? 1 : 0);
     db.log(id, c.user.name, 'event', `created the event ${e.name}`);
     return { id };
   });
@@ -156,9 +158,10 @@ export function createApp(db) {
       db.run('UPDATE events SET apply_open = ? WHERE id = ?', c.body.applyOpen ? 1 : 0, id);
       db.log(id, c.user.name, 'event', `${c.body.applyOpen ? 'opened' : 'closed'} volunteer applications`);
     } else {
-      const e = eventBody(c.body);
+      const e = eventBody(c.body, st.event);
       need(st.shifts.every(s => s.start >= e.start && s.end <= e.end), 'Some shifts fall outside these times. Move those shifts first.', 409);
-      db.run('UPDATE events SET name = ?, location = ?, start = ?, end = ? WHERE id = ?', e.name, e.location, e.start, e.end, id);
+      db.run('UPDATE events SET name = ?, location = ?, start = ?, end = ?, info = ?, self_signup = ? WHERE id = ?', e.name, e.location, e.start, e.end, e.info, e.selfSignup ? 1 : 0, id);
+      if (e.selfSignup !== st.event.selfSignup) db.log(id, c.user.name, 'event', `${e.selfSignup ? 'let volunteers choose' : 'stopped volunteers choosing'} their own shifts`);
       db.log(id, c.user.name, 'event', `updated the event details: ${e.name}, ${span(e)}`);
     }
     return { changed: id };
@@ -283,6 +286,13 @@ export function createApp(db) {
     need(!st.people.some(p => p.id !== person.id && p.email === v[1]), 'Another volunteer already uses that email', 409);
     db.run('UPDATE people SET name=?, email=?, phone=?, preferred_post_id=?, avail_start=?, avail_end=?, notes=? WHERE id=?', ...v, person.id);
     db.log(st.event.id, c.user.name, 'volunteer', `updated the details of ${v[0]}`);
+    return { changed: st.event.id };
+  });
+  // For a leaked link or a forgotten password: the old link, QR code and password stop working.
+  route('POST', '/api/people/:id/reset-access', c => {
+    const { st, person } = ofPerson(c.p.id);
+    db.run("UPDATE people SET token = ?, pass = '' WHERE id = ?", token(), person.id);
+    db.log(st.event.id, c.user.name, 'volunteer', `gave ${person.name} a new personal link`);
     return { changed: st.event.id };
   });
   route('POST', '/api/events/:id/review', c => {
@@ -417,30 +427,99 @@ export function createApp(db) {
     limit(`apply:${c.ip}`, 60);
     const st = bySlug(c.p.slug);
     need(canApply(st.event), 'Applications are closed for this event', 403);
+    if (c.body.password) strong(c.body.password);
     const p = addPerson(st, c.body, 'pending');
+    if (c.body.password) db.run('UPDATE people SET pass = ? WHERE id = ?', hashPass(c.body.password), p.id);
     db.log(st.event.id, p.name, 'volunteer', 'applied to volunteer');
     return { token: p.token, changed: st.event.id };
   }, true);
-  route('GET', '/api/public/pass/:token', c => {
-    const { st, person } = byToken(c.p.token);
-    return {
-      event: { name: st.event.name, location: st.event.location, start: st.event.start, end: st.event.end },
-      name: person.name, status: person.status,
-      shifts: st.assignments.filter(a => a.personId === person.id && !a.noShow).map(a => {
-        const s = pick(st.shifts, a.shiftId), p = pick(st.posts, s.postId);
-        return { id: a.id, start: s.start, end: s.end, post: p.name, location: p.location, notes: p.notes, in: !!a.checkedInAt, out: !!a.checkedOutAt };
-      }).sort((a, b) => a.start - b.start),
-    };
+
+  // ---- volunteers: everything below is limited to the person who owns the personal link ----
+  // A volunteer never gets a session, so no organizer route can accept them.
+  route('POST', '/api/public/login', c => {
+    const mail = email(c.body.email), pw = String(c.body.password ?? '').slice(0, 200);
+    limit(`vlogin:${c.ip}`, 30); limit(`vlogin:${mail}`, 10);
+    const rows = db.all("SELECT p.token, p.pass, e.name, e.start, e.end FROM people p JOIN events e ON e.id = p.event_id WHERE p.email = ? AND p.pass <> '' ORDER BY e.end DESC LIMIT 10", mail);
+    const mine = rows.filter(r => checkPass(pw, r.pass));
+    if (!rows.length) checkPass(pw, DUMMY);
+    need(mine.length, 'Email or password is incorrect', 401);
+    hits.delete(`vlogin:${mail}`);
+    return { passes: mine.map(({ token, name, start, end }) => ({ token, name, start, end })) };
   }, true);
-  route('POST', '/api/public/pass/:token/cancel', c => {
-    const { st, person } = byToken(c.p.token);
-    const a = pick(st.assignments, c.body.id);
+
+  const shortName = n => { const [first, ...rest] = n.split(/\s+/); return rest.length ? `${first} ${[...rest.at(-1)][0]}.` : first; };
+  /** Why this person cannot take this shift themselves, or null. */
+  function refusal(st, me, shift, now, ignoreId = null) {
+    if (!st.event.selfSignup) return 'The organizers plan the shifts for this event';
+    if (phase(shift, now) === 'ended') return 'This shift has ended';
+    const others = st.assignments.filter(a => a.shiftId === shift.id && a.id !== ignoreId);
+    if (others.some(a => a.personId === me.id)) return 'You are already on this shift';
+    const clash = findClash(st, me, shift, now, ignoreId);
+    if (clash) return `You are already at ${clash} at that time`;
+    return others.filter(a => covers(a, shift, now)).length >= shift.needed ? 'This shift is full' : null;
+  }
+  route('GET', '/api/public/pass/:token', c => {
+    const { st, person } = byToken(c.p.token), now = Date.now(), { event } = st;
+    const out = { event: { name: event.name, location: event.location, start: event.start, end: event.end }, name: person.name, status: person.status, hasLogin: !!person.hasLogin, posts: [], shifts: [], calendar: [] };
+    if (person.status !== 'approved') return out;
+    Object.assign(out.event, { info: event.info, selfSignup: event.selfSignup });
+    out.posts = st.posts;
+    out.calendar = st.shifts.map(s => {
+      const on = st.assignments.filter(a => a.shiftId === s.id && covers(a, s, now));
+      return {
+        id: s.id, postId: s.postId, start: s.start, end: s.end, open: Math.max(0, s.needed - on.length), why: refusal(st, person, s, now),
+        // Teammates are shown by first name and initial only. Contact details stay with the organizers.
+        team: on.map(a => { const p = pick(st.people, a.personId), me = p.id === person.id, cover = a.wantsCover && !a.checkedInAt && phase(s, now) === 'upcoming';
+          return { name: me ? p.name : shortName(p.name), me, here: isPresent(a), ...(cover ? { cover: a.id, why: me ? null : refusal(st, person, s, now, a.id) } : {}) }; }),
+      };
+    });
+    out.shifts = st.assignments.filter(a => a.personId === person.id && !a.noShow).map(a => {
+      const s = pick(st.shifts, a.shiftId), p = pick(st.posts, s.postId);
+      return { id: a.id, shiftId: s.id, postId: p.id, start: s.start, end: s.end, post: p.name, location: p.location, notes: p.notes, in: !!a.checkedInAt, out: !!a.checkedOutAt, cover: a.wantsCover };
+    }).sort((x, y) => x.start - y.start);
+    return out;
+  }, true);
+  /** The volunteer's own assignment, as long as it can still be changed. */
+  function ownUpcoming(c) {
+    const { st, person } = byToken(c.p.token), a = pick(st.assignments, c.body.id);
     need(a && a.personId === person.id, 'Shift not found', 404);
     const shift = pick(st.shifts, a.shiftId), post = pick(st.posts, shift.postId);
     need(!a.checkedInAt && !a.noShow && phase(shift, Date.now()) === 'upcoming', 'This shift has already started. Please call the organizer.', 409);
+    return { st, person, a, shift, post };
+  }
+  route('POST', '/api/public/pass/:token/cancel', c => {
+    const { st, person, a, shift, post } = ownUpcoming(c);
     db.run('DELETE FROM assignments WHERE id = ?', a.id);
     db.log(st.event.id, person.name, 'schedule', `can no longer work ${post.name}, ${span(shift)}`, post.id);
     return { changed: st.event.id };
+  }, true);
+  route('POST', '/api/public/pass/:token/cover', c => {
+    const { st, person, a, shift, post } = ownUpcoming(c), want = c.body.want === true;
+    db.run('UPDATE assignments SET wants_cover = ? WHERE id = ?', want ? 1 : 0, a.id);
+    if (want !== a.wantsCover) db.log(st.event.id, person.name, 'schedule', `${want ? 'is looking for someone to take over' : 'no longer needs a replacement for'} ${post.name}, ${span(shift)}`, post.id);
+    return { changed: st.event.id };
+  }, true);
+  route('POST', '/api/public/pass/:token/take', c => {
+    const { st, person } = byToken(c.p.token), now = Date.now();
+    need(person.status === 'approved', 'The organizers have not approved you for this event', 403);
+    const old = c.body.takeOver ? pick(st.assignments, c.body.takeOver) : null;
+    const shift = pick(st.shifts, old ? old.shiftId : c.body.shiftId);
+    need(c.body.takeOver ? old && old.wantsCover && !old.checkedInAt && !old.noShow && phase(shift, now) === 'upcoming' : shift, c.body.takeOver ? 'Someone has already taken this shift over' : 'Shift not found', 409);
+    const why = refusal(st, person, shift, now, old?.id);
+    need(!why, why, st.event.selfSignup ? 409 : 403);
+    const post = pick(st.posts, shift.postId);
+    if (old) db.run('DELETE FROM assignments WHERE id = ?', old.id);
+    db.run('INSERT INTO assignments (shift_id, person_id, created) VALUES (?,?,?)', shift.id, person.id, now);
+    db.log(st.event.id, person.name, 'schedule', old ? `took over from ${pick(st.people, old.personId).name} at ${post.name}, ${span(shift)}` : `took a free spot at ${post.name}, ${span(shift)}`, post.id);
+    return { changed: st.event.id };
+  }, true);
+  route('POST', '/api/public/pass/:token/password', c => {
+    const { person } = byToken(c.p.token), old = db.get('SELECT pass FROM people WHERE id = ?', person.id).pass;
+    limit(`vpass:${person.id}`, 10);
+    strong(c.body.password);
+    need(!old || checkPass(String(c.body.current ?? '').slice(0, 200), old), 'Your current password is not correct', 403);
+    db.run('UPDATE people SET pass = ? WHERE id = ?', hashPass(c.body.password), person.id);
+    return {};
   }, true);
 
   // ---- http plumbing ----

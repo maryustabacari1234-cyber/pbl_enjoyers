@@ -144,7 +144,16 @@ dialog.sheet { margin: 0 0 0 auto; top: 0; height: 100dvh; max-height: none; bor
 .map li { flex-wrap: nowrap; padding: 7px 0; } .map label { flex: 1; min-width: 0; overflow-wrap: anywhere; } .map select { flex: 0 0 190px; width: 190px; }
 #toast { position: fixed; inset: auto auto 28px 50%; transform: translateX(-50%); border: 0; margin: 0; display: none; align-items: center; gap: 14px; background: light-dark(#1f2630, #e9ecf1); color: light-dark(#fff, #1f2630); padding: 14px 22px; border-radius: 16px; width: max-content; max-width: calc(100vw - 24px); font-weight: 500; box-shadow: var(--over); } #toast.show { display: flex; animation: pop var(--enter) var(--ease); } #toast.bad { background: var(--red); color: #fff; } #toast button { min-height: 36px; background: none; color: inherit; border-color: currentColor; }
 
+.check { display: flex; gap: 12px; align-items: flex-start; } .check input { flex: none; width: 22px; height: 22px; min-height: 0; margin: 1px 0 0; accent-color: var(--action); } .check .opt, .role { display: block; } .state.warn { color: var(--yellow-ink); }
+.role { color: var(--soft); font-weight: 500; }
+
 /* sign-in and volunteer pages */
+.roles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; } .roles button { display: grid; justify-items: center; gap: 4px; padding: 16px 10px; border-radius: var(--r); border: 2px solid transparent; text-align: center; box-shadow: var(--lift); } .roles .mug { width: 58px; height: 58px; margin-bottom: 4px; } .roles span { font-size: .86rem; font-weight: 400; color: var(--soft); line-height: 1.3; } .roles [aria-pressed=true] { border-color: var(--action); background: var(--tint); } .gate-form .btn { justify-content: space-between; }
+.evname { min-width: 0; line-height: 1.25; overflow-wrap: anywhere; } .evname b { display: block; } .vol { max-width: 1000px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 26px; align-content: start; } .vol.wide-cal { max-width: none; } .vol h2 { margin-bottom: 12px; } .vol .cards { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); align-items: start; }
+.vcard { display: grid; gap: 12px; } .vcard .named { font-size: 1.15rem; } .vcard .slot { color: var(--ink); } .vol .hero { grid-template-columns: minmax(0, 1fr) auto; margin: 0; } .info-text { white-space: pre-line; overflow-wrap: anywhere; } .narrowcol { max-width: 460px; display: grid; gap: 18px; } .narrowcol .pass { width: 100%; }
+.block.other .in { background: var(--sunk); } .block.mine .in { box-shadow: inset 0 0 0 3px var(--action); } .sig.mine { background: var(--action); color: #fff; } .sig.swap { background: var(--yellow); color: var(--on-yellow); } .key .sig { width: 20px; height: 20px; }
+dialog .big { width: 100%; margin-top: 10px; } .mates { display: flex; flex-wrap: wrap; gap: 14px; margin: 16px 0; } .mates li { display: grid; justify-items: center; gap: 4px; font-size: .9rem; min-width: 62px; text-align: center; } .rights { display: grid; gap: 10px; } .rights li { display: flex; gap: 10px; align-items: flex-start; } .rights .i { margin-top: 2px; color: var(--link); }
+
 .gate { min-height: 100dvh; display: grid; grid-template-columns: 1fr 1fr; } .gate-art, .band { color: #fff; } :is(.gate-art, .band) .mark { color: #2a4483; } .gate-art { background: light-dark(#4264b5, #2c3f73); padding: 44px; display: flex; flex-direction: column; justify-content: space-between; gap: 32px; } .gate-art h2 { font-size: clamp(2rem, 3.6vw, 3rem); font-weight: 700; letter-spacing: -.03em; } .gate-art div > p { font-size: 1.1rem; margin-top: 12px; max-width: 32ch; }
 .crowd { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; max-width: 400px; } .crowd > * { aspect-ratio: 1; height: auto; } .crowd .open { border: 3px dashed #ffffffa0; border-radius: 50%; } .crowd .mug:nth-child(3n) { translate: 0 -6px; rotate: 5deg; } .crowd .mug:nth-child(4n+1) { rotate: -6deg; }
 .gate-form { align-self: center; justify-self: center; width: min(430px, 100%); padding: 32px 24px; display: grid; gap: 18px; }
@@ -175,9 +184,9 @@ dialog.sheet { margin: 0 0 0 auto; top: 0; height: 100dvh; max-height: none; bor
 /* phones in the hand: bottom sheets, wide thumb-sized buttons, a raised Check-in button */
 @media (max-width: 899px) {
   .side nav { padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); border-top: 0; border-radius: 24px 24px 0 0; box-shadow: 0 -4px 20px light-dark(#3c5a8524, #0006); }
-  .side nav a[data-view=checkin], .side nav a[data-view=checkin][aria-current] { background: none; color: var(--link); }
-  .side nav a[data-view=checkin] .i { box-sizing: content-box; width: 26px; height: 26px; padding: 15px; margin-top: -32px; border-radius: 50%; background: var(--action); color: #fff; box-shadow: 0 0 0 5px var(--card); }
-  .side nav a[data-view=checkin][aria-current] .i { box-shadow: 0 0 0 5px var(--card), 0 0 0 8px var(--action); }
+  .side nav a.mid, .side nav a.mid[aria-current] { background: none; color: var(--link); }
+  .side nav a.mid .i { box-sizing: content-box; width: 26px; height: 26px; padding: 15px; margin-top: -32px; border-radius: 50%; background: var(--action); color: #fff; box-shadow: 0 0 0 5px var(--card); }
+  .side nav a.mid[aria-current] .i { box-shadow: 0 0 0 5px var(--card), 0 0 0 8px var(--action); }
   #main { padding-bottom: calc(124px + env(safe-area-inset-bottom)); } #toast { bottom: calc(112px + env(safe-area-inset-bottom)); }
 }
 @media (max-width: 760px) {
@@ -195,5 +204,6 @@ dialog.sheet { margin: 0 0 0 auto; top: 0; height: 100dvh; max-height: none; bor
   tr { position: relative; padding: 16px 4px; } td:first-child { padding-bottom: 10px; } td:last-child .badge { position: absolute; top: 24px; right: 16px; } td:last-child:has(.badge) { padding: 0; } tr:has(td:last-child .badge) .cell { padding-right: 104px; }
   .scanbar { padding: 22px 18px; } .scanbar .disc { width: 64px; height: 64px; } .find { max-width: none; }
 }
+@media (max-width: 760px) { .evname { flex: 1; } .vol .hero { grid-template-columns: 1fr; } .vol .hero > .btn, .vol .hero > button, .vcard .row > * { width: 100%; flex: 1 1 auto; } .calbar .tog { width: 100%; } }
 @keyframes up { from { transform: translateY(60px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after, ::backdrop { animation: none !important; transition: none !important; } }

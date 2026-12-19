@@ -106,6 +106,13 @@ export function onSubmit(form, fn) {
   });
 }
 
+/** `fresh` is a password being chosen rather than entered. */
+export const passwordField = (fresh, label = 'Password', name = 'password') => html`<div class="field"><label for="f-${name}">${label}${fresh ? html` <span class="opt">at least 8 characters</span>` : ''}</label><div class="pw"><input id="f-${name}" name="${name}" type="password" required ${fresh ? html`minlength="8" maxlength="200" autocomplete="new-password"` : html`autocomplete="current-password"`}><button type="button" data-show aria-pressed="false">Show</button></div></div>`;
+export const wirePassword = el => el.querySelectorAll('[data-show]').forEach(b => { b.onclick = () => {
+  const i = b.previousElementSibling, show = i.type === 'password';
+  i.type = show ? 'text' : 'password'; b.textContent = show ? 'Hide' : 'Show'; b.setAttribute('aria-pressed', show);
+}; });
+
 // ---- QR ----
 let qrLoad;
 const script = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('Could not load the QR tools')); document.head.append(s); });

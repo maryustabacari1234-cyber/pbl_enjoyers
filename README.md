@@ -21,6 +21,19 @@ Open http://localhost:3000. The first visit asks you to create the first organiz
 
 Phones need to reach the server, and the in-app camera scanner only works over https (a browser rule). Put the app behind an https proxy that passes `Host` and sets `X-Forwarded-Proto`. QR codes and shared links use the address the page was opened with.
 
+## Two roles
+
+| | Organizer | Volunteer |
+| --- | --- | --- |
+| Signs in with | Email and password | Email and password, or a personal link |
+| Events, posts, shifts, approvals, check-in, history | Yes | No |
+| Calendar | Everything, with all names | Everything, teammates by first name and initial |
+| Shifts | Assign, move, replace anyone | Take a free spot, give up their own before it starts |
+| Replacement | Replace anyone at any time | Ask for one, or take over from someone who asked |
+| Contact details and notes | Yes | Only their own name |
+
+The server enforces this: volunteers never get an organizer session, and every volunteer request is limited to the person who owns the personal link. Whoever asked for a replacement stays responsible until someone takes over. Organizers can switch off "Volunteers can choose their own shifts" per event (Edit event), and write the information volunteers see there. If a personal link leaks or a password is forgotten, use New link on the volunteer.
+
 ## How the status colours work
 
 Rules live in `shared/rules.js`, used by both the server and the browser.
@@ -42,8 +55,8 @@ Volunteers > Import a list reads CSV files from Google Forms, Sheets or Excel an
 - `server.js` API, sign-in, live updates. `db.js` schema and queries.
 - `shared/rules.js` status, alerts, scheduling conflicts, candidate ranking.
 - `public/style.css` look and feel; rules in `design-system/MASTER.md`. Light by default; dark is in the account menu.
-- `public/app.js` organizer app. `public/volunteer.js` application form and volunteer pass.
+- `public/app.js` organizer app. `public/volunteer.js` application form and volunteer app. `public/calendar.js` the calendar both use.
 
 ## Deliberately left out
 
-Chat, gamification, analytics, AI and extra roles. Every organizer account can manage every event. The app does not send email: organizers share pass links themselves.
+Chat, gamification, analytics, AI and roles beyond these two. Every organizer account can manage every event. The app does not send email: organizers share personal links themselves.

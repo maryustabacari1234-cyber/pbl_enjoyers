@@ -14,7 +14,8 @@ const tok = () => randomBytes(18).toString('base64url');
 if (fresh) db.tx(() => {
   const base = Math.floor(Date.now() / HOUR) * HOUR;
   const now = Date.now(), t = h => base + h * HOUR;
-  const ev = db.insert('INSERT INTO events (name, location, start, end, slug) VALUES (?,?,?,?,?)', 'Riverside Winter Fair', 'Riverside Park', t(-3), t(9), tok().slice(0, 12));
+  const ev = db.insert('INSERT INTO events (name, location, start, end, slug, info) VALUES (?,?,?,?,?,?)', 'Riverside Winter Fair', 'Riverside Park', t(-3), t(9), tok().slice(0, 12),
+    'Questions on the day: ask at the registration desk.\nBring a water bottle and warm clothes.\nVolunteers park behind the south lot.');
   db.log(ev, 'Demo data', 'event', 'created the event Riverside Winter Fair');
   const post = (n, l, notes = '') => db.insert('INSERT INTO posts (event_id, name, location, notes) VALUES (?,?,?,?)', ev, n, l, notes);
   const shift = (p, a, b, n) => db.insert('INSERT INTO shifts (post_id, start, end, needed) VALUES (?,?,?,?)', p, t(a), t(b), n);

@@ -37,6 +37,12 @@ A day calendar: time runs down, one column per post in the post's colour, a line
 - Every block has a full spoken label, so nothing is only visual.
 - A shift belongs to the day it starts on, so a night shift is drawn in one piece.
 
+## Two roles, one look
+
+- Sign-in asks "Volunteer or Organizer" first. The role is always written under the event or account name.
+- Volunteers see the same calendar with three signs: mine, free spot, wants a replacement. Shifts they cannot take are grey, and say why when tapped.
+- Never show volunteers a control they may not use.
+
 ## Phones
 
 - Bottom bar with a raised Check-in button in the middle.
