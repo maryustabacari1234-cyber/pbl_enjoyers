@@ -1,9 +1,9 @@
 // Runs the app on a throwaway database with an event that is live right now.
-// All people are invented. You create your own organizer account on first open.
-import { existsSync } from 'node:fs';
+// All people are invented. Sign in with the accounts in DEMO-ACCOUNTS.md.
+import { existsSync, readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { openDb } from '../db.js';
-import { createApp, reachable } from '../server.js';
+import { createApp, hashPass, reachable } from '../server.js';
 import { HOUR, MIN } from '../shared/rules.js';
 
 const file = process.env.DB || new URL('../data/demo.db', import.meta.url).pathname.replace(/^\/(\w:)/, '$1');
@@ -31,6 +31,9 @@ if (fresh) db.tx(() => {
   const put = (s, who, here = []) => who.forEach(i => db.run('INSERT INTO assignments (shift_id, person_id, checked_in_at, created) VALUES (?,?,?,?)', s, P[i], here.includes(i) ? now - 40 * MIN : null, now - 24 * HOUR));
   put(r1, [0, 5, 10], [0, 5, 10]); put(f1, [1, 11, 16], [1]); put(a1, [2, 7], [2, 7]); put(p1, [4, 9], [4]);
   put(r2, [15, 20]); put(f2, [6, 13, 18]); put(a2, [12, 17]); put(k1, [3]); put(p2, [14, 19]);
+  const accounts = JSON.parse(readFileSync(new URL('./demo-accounts.json', import.meta.url), 'utf8'));
+  for (const a of accounts.organizers) db.run('INSERT INTO users (name, email, pass) VALUES (?,?,?)', a.name, a.email, hashPass(a.password));
+  for (const a of accounts.volunteers) db.run('UPDATE people SET pass = ? WHERE email = ?', hashPass(a.password), a.email);
   db.log(ev, 'Demo data', 'schedule', 'prepared 5 posts, 9 shifts and 24 invented volunteers');
 });
 

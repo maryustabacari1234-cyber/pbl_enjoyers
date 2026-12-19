@@ -55,7 +55,7 @@ function count(v) {
 // ---- passwords and sessions ----
 const sha = s => createHash('sha256').update(s).digest('hex');
 const token = (n = 18) => randomBytes(n).toString('base64url');
-function hashPass(p) {
+export function hashPass(p) {
   const salt = randomBytes(16);
   return `${salt.toString('hex')}:${scryptSync(p, salt, 64).toString('hex')}`;
 }

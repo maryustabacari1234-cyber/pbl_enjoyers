@@ -1,0 +1,141 @@
+{
+  "organizers": [
+    {
+      "name": "Organizer One",
+      "email": "organizer1@example.test",
+      "password": "uj9a-579h-qt98"
+    },
+    {
+      "name": "Organizer Two",
+      "email": "organizer2@example.test",
+      "password": "kfxq-wsuu-pgfk"
+    },
+    {
+      "name": "Organizer Three",
+      "email": "organizer3@example.test",
+      "password": "kdyg-jyce-9vms"
+    }
+  ],
+  "volunteers": [
+    {
+      "name": "Amara Osei",
+      "email": "amara@example.test",
+      "password": "amara-c7c4b259"
+    },
+    {
+      "name": "Ben Holt",
+      "email": "ben@example.test",
+      "password": "ben-85f5a50d"
+    },
+    {
+      "name": "Chiara Conti",
+      "email": "chiara@example.test",
+      "password": "chiara-4874e8f2"
+    },
+    {
+      "name": "Daniel Reyes",
+      "email": "daniel@example.test",
+      "password": "daniel-b4b27730"
+    },
+    {
+      "name": "Elif Kaya",
+      "email": "elif@example.test",
+      "password": "elif-c03ff890"
+    },
+    {
+      "name": "Farah Aziz",
+      "email": "farah@example.test",
+      "password": "farah-431a3495"
+    },
+    {
+      "name": "Goran Ilić",
+      "email": "goran@example.test",
+      "password": "goran-e46b56e9"
+    },
+    {
+      "name": "Hana Mori",
+      "email": "hana@example.test",
+      "password": "hana-0f20fee4"
+    },
+    {
+      "name": "Ivo Petrov",
+      "email": "ivo@example.test",
+      "password": "ivo-5cb0c165"
+    },
+    {
+      "name": "Julia Brandt",
+      "email": "julia@example.test",
+      "password": "julia-4a4f6a10"
+    },
+    {
+      "name": "Kofi Mensah",
+      "email": "kofi@example.test",
+      "password": "kofi-683b0bea"
+    },
+    {
+      "name": "Lena Vogel",
+      "email": "lena@example.test",
+      "password": "lena-ff642fa2"
+    },
+    {
+      "name": "Mateo Cruz",
+      "email": "mateo@example.test",
+      "password": "mateo-fe28af45"
+    },
+    {
+      "name": "Nina Lund",
+      "email": "nina@example.test",
+      "password": "nina-94c51976"
+    },
+    {
+      "name": "Omar Said",
+      "email": "omar@example.test",
+      "password": "omar-260c9ce0"
+    },
+    {
+      "name": "Priya Nair",
+      "email": "priya@example.test",
+      "password": "priya-9c0c6384"
+    },
+    {
+      "name": "Quinn Doyle",
+      "email": "quinn@example.test",
+      "password": "quinn-3ecc77a2"
+    },
+    {
+      "name": "Rosa Marin",
+      "email": "rosa@example.test",
+      "password": "rosa-3e79879e"
+    },
+    {
+      "name": "Sven Dahl",
+      "email": "sven@example.test",
+      "password": "sven-4c897a6d"
+    },
+    {
+      "name": "Tara Singh",
+      "email": "tara@example.test",
+      "password": "tara-d8e6cf4a"
+    },
+    {
+      "name": "Uma Rao",
+      "email": "uma@example.test",
+      "password": "uma-e690cc67"
+    },
+    {
+      "name": "Viktor Hale",
+      "email": "viktor@example.test",
+      "password": "viktor-9c7ab82f"
+    },
+    {
+      "name": "Wanda Krol",
+      "email": "wanda@example.test",
+      "password": "wanda-928d704e"
+    },
+    {
+      "name": "Yusuf Demir",
+      "email": "yusuf@example.test",
+      "password": "yusuf-bdc2de9a"
+    }
+  ]
+}

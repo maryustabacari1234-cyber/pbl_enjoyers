@@ -12,7 +12,7 @@ Needs Node 24 or newer.
     npm start        # your real, empty installation, stored in data/app.db
     npm test
 
-Open http://localhost:3000. The first visit asks you to create the first organizer account.
+Open http://localhost:3000. The demo has ready accounts for organizers and volunteers: see [DEMO-ACCOUNTS.md](DEMO-ACCOUNTS.md). With `npm start` the first visit asks you to create the first organizer account.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
