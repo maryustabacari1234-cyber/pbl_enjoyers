@@ -41,7 +41,7 @@ Volunteers > Import a list reads CSV files from Google Forms, Sheets or Excel an
 
 - `server.js` API, sign-in, live updates. `db.js` schema and queries.
 - `shared/rules.js` status, alerts, scheduling conflicts, candidate ranking.
-- `public/style.css` look and feel; rules in `design-system/MASTER.md`. Light and dark follow the device, or the account menu.
+- `public/style.css` look and feel; rules in `design-system/MASTER.md`. Light by default; dark is in the account menu.
 - `public/app.js` organizer app. `public/volunteer.js` application form and volunteer pass.
 
 ## Deliberately left out

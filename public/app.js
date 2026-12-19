@@ -629,7 +629,7 @@ document.addEventListener('drop', async e => {
 document.addEventListener('dragend', () => { dragging = null; render(); });
 
 // ---- shell ----
-const isDark = () => (document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')) === 'dark';
+const isDark = () => document.documentElement.dataset.theme === 'dark';
 const VIEW_ICON = { dashboard: 'layout-dashboard', schedule: 'calendar-range', volunteers: 'users', checkin: 'qr-code', history: 'history' };
 function shell() {
   const { event, people, posts } = S.ev, now = Date.now();

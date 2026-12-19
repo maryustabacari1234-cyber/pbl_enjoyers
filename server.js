@@ -11,8 +11,9 @@ const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const SESSION_MS = 14 * 24 * HOUR;
 const VENDOR = {
   '/vendor/qrcode.js': 'node_modules/qrcode-generator/qrcode.js',
-  '/vendor/outfit.woff2': 'node_modules/@fontsource-variable/outfit/files/outfit-latin-wght-normal.woff2',
-  '/vendor/outfit-ext.woff2': 'node_modules/@fontsource-variable/outfit/files/outfit-latin-ext-wght-normal.woff2',
+  '/vendor/onest.woff2': 'node_modules/@fontsource-variable/onest/files/onest-latin-wght-normal.woff2',
+  '/vendor/onest-ext.woff2': 'node_modules/@fontsource-variable/onest/files/onest-latin-ext-wght-normal.woff2',
+  '/vendor/onest-cyr.woff2': 'node_modules/@fontsource-variable/onest/files/onest-cyrillic-wght-normal.woff2',
   '/vendor/jsqr.js': 'node_modules/jsqr/dist/jsQR.js',
 };
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
