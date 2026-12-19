@@ -294,3 +294,14 @@ test('QR codes use the address phones can reach when the app is open on localhos
   assert.equal((await call('GET', '/api/me')).base, undefined);
   s2.closeAllConnections(); s2.close();
 });
+
+test('sign-in limits count visitors behind a proxy, but ignore invented addresses without one', async () => {
+  for (const [trustProxy, last] of [[true, 401], [false, 429]]) {
+    const s3 = createApp(db, { trustProxy });
+    await new Promise(r => s3.listen(0, '127.0.0.1', r));
+    let code;
+    for (let i = 0; i < 31; i++) code = (await fetch(`http://127.0.0.1:${s3.address().port}/api/public/login`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': `192.0.2.${i}` }, body: JSON.stringify({ email: `n${i}@example.test`, password: 'x' }) })).status;
+    assert.equal(code, last);
+    s3.closeAllConnections(); s3.close();
+  }
+});

@@ -69,7 +69,10 @@ const strong = p => need(typeof p === 'string' && p.length >= 8 && p.length <= 2
 const span = s => `[[${s.start}|${s.end}]]`;
 
 /** `publicUrl` is the address phones can reach, used in QR codes and links when the app is open on localhost. */
-export function createApp(db, { publicUrl = '' } = {}) {
+export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_PROXY === '1' } = {}) {
+  // Behind a host's proxy every visitor has the proxy's address, so the sign-in limits need the forwarded one.
+  // Only for such hosts: anywhere else a visitor could invent it. The limit per email address holds either way.
+  const ipOf = req => (trustProxy && (req.headers['x-forwarded-for'] || '').split(',')[0].trim().slice(0, 64)) || req.socket.remoteAddress;
   const baseFor = c => (publicUrl && /^(localhost|127\.0\.0\.1)(:|$)/.test(c.req.headers.host || '') ? publicUrl : undefined);
   const streams = new Map(); // eventId -> Set(res)
   const hits = new Map();
@@ -639,7 +642,7 @@ export function createApp(db, { publicUrl = '' } = {}) {
         const m = r.method === req.method && r.re.exec(url.pathname);
         if (!m) continue;
         need(r.open || user, 'Please sign in', 401);
-        const ctx = { req, res, url, user, sid, ip: req.socket.remoteAddress, p: m.groups || {} };
+        const ctx = { req, res, url, user, sid, ip: ipOf(req), p: m.groups || {} };
         if (req.method === 'GET') return json(res, 200, r.fn(ctx));
         ctx.body = await readBody(req, url.pathname.endsWith('/import') ? 3_000_000 : undefined);
         const { changed: id, ...out } = db.tx(() => r.fn(ctx));

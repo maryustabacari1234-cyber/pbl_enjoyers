@@ -1,0 +1,18 @@
+# Puts the demo online on Render: New > Blueprint > choose this repository.
+# The free plan forgets all changes when it restarts or sleeps, and then starts again with a fresh demo event.
+# For a real event use a paid plan with a disk, startCommand "npm start" and DB on that disk.
+services:
+  - type: web
+    name: volunteer-desk
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm run demo
+    healthCheckPath: /api/me
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: HOST
+        value: 0.0.0.0
+      - key: TRUST_PROXY
+        value: "1"

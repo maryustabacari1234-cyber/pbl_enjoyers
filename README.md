@@ -19,9 +19,18 @@ Open http://localhost:3000. The demo has ready accounts for organizers and volun
 | `PORT` | 3000 | Port |
 | `HOST` | 127.0.0.1 | Set to `0.0.0.0` to accept other devices. Create the first account before doing so. |
 | `DB` | data/app.db | Database file. Back this file up. |
+| `TRUST_PROXY` | | Set to `1` only behind a host's proxy, so limits count visitors and not the proxy. |
 | `PUBLIC_URL` | | Address to put in QR codes and links when you open the app on localhost. With `HOST=0.0.0.0` this computer's network address is used by itself. |
 
 Phones need to reach the server, and the in-app camera scanner only works over https (a browser rule). Put the app behind an https proxy that passes `Host` and sets `X-Forwarded-Proto`. QR codes and shared links use the address the page was opened with, or the one above on localhost. A code that says localhost cannot be opened on a phone.
+
+## Put it online
+
+The app is one server that keeps running and one database file, so it needs a host that offers both. Vercel and Netlify run short-lived functions without permanent files; the app cannot work there.
+
+`render.yaml` is ready for [Render](https://render.com): New > Blueprint > choose this repository. It starts the public demo on the free plan, which sleeps when unused and then loses all changes. Everyone who can read this repository knows the demo passwords, so never enter real people there.
+
+For a real event: a plan with a persistent disk, `npm start`, `DB` pointing to that disk, `HOST=0.0.0.0` and `TRUST_PROXY=1`. Create the first organizer account right after it starts, because the first visitor can.
 
 ## Two roles
 
