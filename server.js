@@ -5,7 +5,7 @@ import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypt
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { extname, join, sep } from 'node:path';
 import { openDb } from './db.js';
-import { HOUR, EARLY, MIN, checkAssign, candidates, findClash, phase, covers, isPresent, dueAt } from './shared/rules.js';
+import { HOUR, EARLY, MIN, SOON, URGENT_REASONS, checkAssign, candidates, findClash, phase, covers, isPresent, dueAt, urgentShifts } from './shared/rules.js';
 import { progress, ranking, verified, SHOWCASE, STARS } from './shared/rewards.js';
 import { plain } from './shared/csv.js';
 
@@ -134,6 +134,23 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     const a = pick(st.assignments, id), shift = pick(st.shifts, a.shiftId);
     return { st, a, shift, post: pick(st.posts, shift.postId), person: pick(st.people, a.personId) };
   };
+  /**
+   * Something came up: the person cannot come, or has to leave. Their spot opens at once, the organizers get a red alert
+   * at the top of the dashboard and other volunteers are asked to step in. Nobody loses points for it.
+   */
+  function raiseUrgent({ st, a, shift, post, person }, body, by) {
+    const now = Date.now(), reason = String(body.reason ?? ''), note = String(body.note ?? '').trim().slice(0, 200);
+    need(URGENT_REASONS.includes(reason), 'Choose what happened');
+    need(phase(shift, now) !== 'ended', 'This shift has ended', 409);
+    need(!a.urgentAt, 'The team has already been alerted', 409);
+    need(!a.noShow && !a.checkedOutAt, `${person.name} is not on this shift any more`, 409);
+    const left = !!a.checkedInAt, text = note ? `${reason}: ${note}` : reason;
+    db.run('UPDATE assignments SET checked_out_at = ?, no_show = ?, wants_cover = 0, urgent_at = ?, urgent_reason = ?, urgent_by = ? WHERE id = ?',
+      left ? now : null, left ? 0 : 1, now, text, by, a.id);
+    db.record(a.id);
+    db.log(st.event.id, by, 'attendance', `raised an urgent alert: ${person.name} ${left ? 'had to leave' : 'cannot come to'} ${post.name}, ${span(shift)} (${text})`, post.id);
+    return { changed: st.event.id };
+  }
   const insideEvent = (st, r) => need(r.start >= st.event.start && r.end <= st.event.end, 'The shift must be within the event times');
 
   // ---- accounts ----
@@ -433,6 +450,7 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
         set(Math.min(dueAt(a, shift), shift.end - MIN), shift.end, 0); text = `confirmed that ${person.name} worked at`; break;
       case 'undo':
         need(a.checkedInAt || a.noShow, 'There is nothing to undo', 409);
+        if (a.urgentAt) db.run("UPDATE assignments SET urgent_at = NULL, urgent_reason = '', urgent_by = '' WHERE id = ?", a.id);
         if (a.noShow || a.checkedOutAt) free();
         if (a.checkedOutAt) { set(a.checkedInAt, null, 0); text = `undid the check-out of ${person.name} at`; }
         else { set(null, null, 0); text = `undid the ${a.noShow ? 'no-show' : 'check-in'} of ${person.name} at`; }
@@ -443,6 +461,7 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     db.log(st.event.id, c.user.name, 'attendance', `${text} ${post.name}, ${span(shift)}`, post.id);
     return { changed: st.event.id };
   });
+  route('POST', '/api/assignments/:id/urgent', c => raiseUrgent(ofAssignment(c.p.id), c.body, c.user.name));
   route('POST', '/api/assignments/:id/rating', c => {
     const { st, a, shift, post, person } = ofAssignment(c.p.id), n = c.body.stars;
     need(n === null || (Number.isInteger(n) && n >= 1 && n <= STARS), `Choose 1 to ${STARS} stars`);
@@ -515,16 +534,17 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     out.progress = progressOf(person.email);
     Object.assign(out.event, Object.fromEntries(INFO.map(([k]) => [k, event[k]])), { selfSignup: event.selfSignup });
     out.posts = st.posts;
+    const urgent = new Set(urgentShifts(st, now).map(s => s.id));
     out.calendar = st.shifts.map(s => {
       const on = st.assignments.filter(a => a.shiftId === s.id && covers(a, s, now));
       return {
-        id: s.id, postId: s.postId, start: s.start, end: s.end, open: Math.max(0, s.needed - on.length), why: refusal(st, person, s, now),
+        id: s.id, postId: s.postId, start: s.start, end: s.end, open: Math.max(0, s.needed - on.length), why: refusal(st, person, s, now), urgent: urgent.has(s.id),
         // Teammates are shown by first name and initial only. Contact details stay with the organizers.
         team: on.map(a => { const p = pick(st.people, a.personId), me = p.id === person.id, cover = a.wantsCover && !a.checkedInAt && phase(s, now) === 'upcoming';
           return { name: me ? p.name : shortName(p.name), me, here: isPresent(a), ...(cover ? { cover: a.id, why: me ? null : refusal(st, person, s, now, a.id) } : {}) }; }),
       };
     });
-    out.shifts = st.assignments.filter(a => a.personId === person.id && !a.noShow).map(a => {
+    out.shifts = st.assignments.filter(a => a.personId === person.id && !a.noShow && !a.urgentAt).map(a => {
       const s = pick(st.shifts, a.shiftId), p = pick(st.posts, s.postId);
       return { id: a.id, shiftId: s.id, postId: p.id, start: s.start, end: s.end, post: p.name, location: p.location, notes: p.notes, in: !!a.checkedInAt, out: !!a.checkedOutAt, cover: a.wantsCover };
     }).sort((x, y) => x.start - y.start);
@@ -540,9 +560,17 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
   }
   route('POST', '/api/public/pass/:token/cancel', c => {
     const { st, person, a, shift, post } = ownUpcoming(c);
+    // Close to the start a quiet cancel would leave a hole nobody notices: it has to be an urgent alert.
+    need(shift.start - Date.now() > SOON, 'Your shift starts soon. Use "Something came up" so the organizers are alerted.', 409);
     db.run('DELETE FROM assignments WHERE id = ?', a.id);
     db.log(st.event.id, person.name, 'schedule', `can no longer work ${post.name}, ${span(shift)}`, post.id);
     return { changed: st.event.id };
+  }, true);
+  route('POST', '/api/public/pass/:token/urgent', c => {
+    const { st, person } = byToken(c.p.token), a = pick(st.assignments, c.body.id);
+    need(a && a.personId === person.id, 'Shift not found', 404);
+    const shift = pick(st.shifts, a.shiftId);
+    return raiseUrgent({ st, a, shift, post: pick(st.posts, shift.postId), person }, c.body, person.name);
   }, true);
   route('POST', '/api/public/pass/:token/cover', c => {
     const { st, person, a, shift, post } = ownUpcoming(c), want = c.body.want === true;

@@ -65,6 +65,16 @@ A quiet second layer for volunteers; it never affects planning. Rules live in `s
 
 Badges count across events by email address. To add one, add a line to `BADGES`.
 
+## When something comes up
+
+Anyone can raise an urgent alert when a volunteer suddenly cannot come or has to leave: the volunteer with "Something came up" on their shift, or an organizer they phoned, with the same button next to their name in the shift.
+
+- Their spot opens at once. Someone already at work is checked out. Nothing counts against them.
+- Organizers see a red alert first on the dashboard, with the reason and a Find people button, and a pop-up on whatever page they have open.
+- Approved volunteers who are free see "needs someone now" with an I can go button on Account and Calendar, and the shift is marked Urgent in the calendar. They never see the reason.
+- The alert clears by itself once the spot is filled or the shift ends. Undo next to the person takes back an alert raised by mistake.
+- Within 2 hours of the start, or once the shift has begun, a quiet "I can't come" is no longer possible: the volunteer has to raise the alert, so a gap never goes unnoticed.
+
 ## How the status colours work
 
 Rules live in `shared/rules.js`, used by both the server and the browser.

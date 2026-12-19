@@ -4,6 +4,8 @@ import { $, html, api, when, toInput, fromInput, onSubmit, ask, toast, drawQr, c
 import { calendar, daySwitch, eventDays, onDay, tile } from './calendar.js';
 import { badgeOf, bar, date, levelCard, medal, shown, star, stars, stats } from './rewards.js';
 import { BADGES, UNRATED, LEVELS, SHIFTS_PER_DAY, SHOWCASE, XP } from '/shared/rewards.js';
+import { SOON } from '/shared/rules.js';
+import { urgentDialog } from './urgent.js';
 import { icon } from './icons.js';
 
 const app = $('#app');
@@ -54,11 +56,17 @@ export async function passPage(token) {
 
   /** How one shift looks to this volunteer. */
   function view(s) {
-    const me = s.team.find(x => x.me), swap = !me && s.team.find(x => x.cover && !x.why);
-    return { me, swap, kind: me ? 'mine' : swap ? 'swap' : s.open && !s.why ? 'free' : 'other' };
+    const me = s.team.find(x => x.me), swap = !me && s.team.find(x => x.cover && !x.why), free = s.open && !s.why;
+    return { me, swap, kind: me ? 'mine' : free && s.urgent ? 'urgent' : swap ? 'swap' : free ? 'free' : 'other' };
   }
   const helpable = () => p.calendar.filter(s => view(s).kind === 'swap');
-  const ownActions = x => (x.in || x.start <= Date.now() ? '' : html`<div class="row">${x.cover ? html`<button data-do="uncover" data-id="${x.id}">Stop looking</button>` : html`<button data-do="cover" data-id="${x.id}">${icon('repeat-2', 18)}Find a replacement</button>`}<button class="danger" data-do="cancel" data-id="${x.id}">I can't come</button></div>`);
+  const urgentCalls = () => p.calendar.filter(s => view(s).kind === 'urgent').sort((a, b) => a.start - b.start);
+  /** A red call for help at the top of Account and Calendar, while a spot opened by an urgent alert is still empty. */
+  const urgentBanner = () => urgentCalls().map(s => { const x = p.posts[postAt(s.postId)], live = s.start <= Date.now();
+    return html`<section class="urgent-call" role="status"><span class="disc">${icon('octagon-alert', 22)}</span><div class="txt"><b>${x.name} needs someone ${live ? 'now' : 'urgently'}</b><span>${when(s.start, s.end)}${x.location ? `, ${x.location}` : ''}. Someone could not come.</span></div><button class="primary" data-do="take" data-id="${s.id}">I can go</button></section>`; });
+  const ownActions = x => (x.out || x.end <= Date.now() ? '' : x.in || x.start - Date.now() <= SOON
+    ? html`<div class="row"><button class="alarm-soft" data-do="urgent" data-id="${x.id}">${icon('octagon-alert', 18)}Something came up</button></div>`
+    : html`<div class="row">${x.cover ? html`<button data-do="uncover" data-id="${x.id}">Stop looking</button>` : html`<button data-do="cover" data-id="${x.id}">${icon('repeat-2', 18)}Find a replacement</button>`}<button class="danger" data-do="cancel" data-id="${x.id}">I can't come</button></div>`);
   const ownState = x => (x.in ? html`<p class="ok-text">${icon('circle-check', 18)}You are checked in</p>` : x.cover ? html`<p class="warn">Looking for a replacement. The shift is yours until someone takes it.</p>` : '');
 
   const back = html`<a class="btn quiet back" href="#home">${icon('undo-2', 18)}Back</a>`;
@@ -83,6 +91,7 @@ export async function passPage(token) {
       const free = p.calendar.some(s => view(s).kind === 'free');
       const pick = html`<a class="btn ${n ? '' : 'primary'}" href="#calendar">${icon('calendar-plus', 18)}${free ? 'Choose a shift' : 'Open the calendar'}</a>`;
       return html`<section class="hero"><div class="say">${face(p.name, 'happy')}<div><p class="when">${p.event.name}</p><h1>${!n ? 'You have no shifts yet' : n.in ? `You are at ${n.post}` : n.start <= now ? `${n.post} is waiting for you` : `${n.post} in ${duration(n.start - now)}`}</h1></div></div>${pick}</section>
+        ${urgentBanner()}
         ${next.length ? html`<section><h2>My shifts</h2><div class="cards">${next.map(x => html`<article class="panel vcard"><h3 class="named" style="margin:0">${named(x.postId)}</h3><p class="slot">${icon('clock', 16)}${when(x.start, x.end)}</p>${x.location && html`<p class="slot">${icon('map-pin', 16)}${x.location}</p>`}${x.notes && html`<p class="hint">${x.notes}</p>`}${ownState(x)}${ownActions(x)}</article>`)}</div></section>` : ''}
         ${help.length ? html`<section><h2>Can you help someone?</h2><div class="cards">${help.slice(0, 4).map(s => html`<article class="panel vcard"><h3 class="named" style="margin:0">${named(s.postId)}</h3><p class="slot">${icon('clock', 16)}${when(s.start, s.end)}</p><div class="row"><button class="primary" data-do="open" data-id="${s.id}">Take over from ${view(s).swap.name}</button></div></article>`)}</div></section>` : ''}
         ${progressCard()}
@@ -110,13 +119,14 @@ export async function passPage(token) {
     },
     calendar() {
       const now = Date.now(), { days, key } = eventDays(p.event, p.calendar, chosenDay, now), all = onDay(p.calendar, key);
-      const good = all.filter(s => ['free', 'swap'].includes(view(s).kind)), shown = onlyFree ? good : all;
+      const good = all.filter(s => ['free', 'swap', 'urgent'].includes(view(s).kind)), shown = onlyFree ? good : all;
       const cols = onlyFree ? p.posts.filter(x => good.some(s => s.postId === x.id)) : p.posts;
       return html`<div class="head page" style="margin:0"><h1>Calendar</h1>${daySwitch(days, key, now, day, (d, on, label) => html`<button data-do="day" data-id="${d}" aria-pressed="${on}">${label}</button>`)}
           ${p.event.selfSignup ? html`<div class="calbar"><button class="tog" data-do="free" aria-pressed="${onlyFree}"><i class="av open" aria-hidden="true"></i>Free for me<b>${good.length}</b></button></div>` : ''}</div>
+        ${urgentBanner()}
         <div>${!p.posts.length || !all.length ? html`<p class="calm">${face(p.name)}No shifts are planned for this day yet.</p>` : onlyFree && !good.length ? html`<p class="calm">${face(p.name, 'happy')}Nothing is free for you on this day.</p>`
           : calendar({ event: p.event, key, all, shown, posts: cols, now, block, head: x => html`${tile(x.name, postAt(x.id))}<b>${x.name}</b>` })}
-        <ul class="key" aria-hidden="true"><li><span class="sig mine">${icon('check', 14)}</span>Your shift</li>${p.event.selfSignup ? html`<li><span class="sig free">${icon('plus', 14)}</span>Free spot for you</li><li><span class="sig swap">${icon('repeat-2', 14)}</span>Wants a replacement</li>` : ''}<li><i class="av here"></i>Here</li></ul></div>`;
+        <ul class="key" aria-hidden="true"><li><span class="sig mine">${icon('check', 14)}</span>Your shift</li>${p.event.selfSignup ? html`<li><span class="sig red">${icon('octagon-alert', 14)}</span>Needed urgently</li><li><span class="sig free">${icon('plus', 14)}</span>Free spot for you</li><li><span class="sig swap">${icon('repeat-2', 14)}</span>Wants a replacement</li>` : ''}<li><i class="av here"></i>Here</li></ul></div>`;
     },
     code: () => html`<div class="narrowcol"><section class="pass"><div class="pass-who">${face(p.name, 'happy')}<div><h1>${p.name}</h1><p class="hint">${p.event.name}</p></div></div><div id="qr" role="img" aria-label="Your check-in QR code"></div><p><b>Show this code when you arrive</b></p></section></div>`,
     info() {
@@ -139,9 +149,9 @@ export async function passPage(token) {
   };
   function block(s, style) {
     const { me, kind } = view(s), x = p.posts[postAt(s.postId)], ended = s.end <= Date.now();
-    const says = { mine: 'This is your shift', swap: 'Someone wants a replacement', free: 'Free spot for you', other: s.why || '' }[kind];
+    const says = { mine: 'This is your shift', urgent: 'Needed urgently, someone could not come', swap: 'Someone wants a replacement', free: 'Free spot for you', other: s.why || '' }[kind];
     return html`<div class="block c${postAt(s.postId) % 6} ${kind} ${ended ? 'ended' : ''}" style="${style}"><div class="in"><button class="hit" data-do="open" data-id="${s.id}" aria-label="${x.name}, ${when(s.start, s.end)}. ${says}" title="${says}"></button>
-      <span class="top"><small>${span(s.start, s.end)}</small>${kind === 'mine' ? html`<span class="sig mine">${icon('check', 14)}<span class="w">Yours</span></span>` : kind === 'swap' ? html`<span class="sig swap">${icon('repeat-2', 14)}<span class="w">Swap</span></span>` : kind === 'free' && !ended ? html`<span class="sig free">${icon('plus', 14)}<span class="w">Free</span></span>` : ''}</span>
+      <span class="top"><small>${span(s.start, s.end)}</small>${kind === 'mine' ? html`<span class="sig mine">${icon('check', 14)}<span class="w">Yours</span></span>` : kind === 'urgent' ? html`<span class="sig red">${icon('octagon-alert', 14)}<span class="w">Urgent</span></span>` : kind === 'swap' ? html`<span class="sig swap">${icon('repeat-2', 14)}<span class="w">Swap</span></span>` : kind === 'free' && !ended ? html`<span class="sig free">${icon('plus', 14)}<span class="w">Free</span></span>` : ''}</span>
       <span class="faces">${s.team.map(m => html`<span class="av ${m.here ? 'here' : ''}" title="${m.me ? 'You' : m.name}">${face(m.name, m.here ? 'happy' : 'ok')}</span>`)}${ended || (!me && s.why) || me ? '' : Array.from({ length: Math.min(s.open, 12) }, () => html`<i class="av open">${icon('plus', 15)}</i>`)}</span></div></div>`;
   }
   function openShift(id) {
@@ -151,6 +161,7 @@ export async function passPage(token) {
     sheet = openDialog(html`<button class="x" data-do="close" aria-label="Close">${icon('x')}</button><h2>${named(s.postId)}</h2><p class="slot">${icon('clock', 16)}${when(s.start, s.end)}</p>${x.location && html`<p class="slot">${icon('map-pin', 16)}${x.location}</p>`}${x.notes && html`<p class="note info-text">${x.notes}</p>`}
       ${s.team.length ? html`<ul class="mates">${s.team.map(m => html`<li><span class="av ${m.here ? 'here' : ''}">${face(m.name, m.here ? 'happy' : 'ok')}</span>${m.me ? 'You' : m.name}</li>`)}</ul>` : html`<p class="hint">Nobody is here yet. Be the first.</p>`}
       ${kind === 'mine' && own ? html`${ownState(own)}${ownActions(own)}` : kind === 'swap' ? html`<p>${swap.name} would like someone to take over this shift.</p><button class="primary big" data-do="takeover" data-id="${swap.cover}">Take over from ${swap.name}</button>`
+        : kind === 'urgent' ? html`<p class="warn">Someone could not come. Can you take their place?</p><button class="primary big" data-do="take" data-id="${s.id}">I can go</button>`
         : kind === 'free' ? html`<button class="primary big" data-do="take" data-id="${s.id}">Take this shift</button>` : html`<p class="hint">${s.why || 'This shift is full'}</p>`}`, { onClose: () => { sheet = null; } });
     sheet.addEventListener('click', click);
   }
@@ -209,6 +220,16 @@ export async function passPage(token) {
     take: async id => { await send('take', { shiftId: id }); return 'The shift is yours'; },
     takeover: async id => { await send('take', { takeOver: id }); return 'Thank you, the shift is now yours'; },
     cover: async id => { await send('cover', { id, want: true }); return 'Other volunteers can now take over this shift'; },
+    urgent: async id => {
+      const x = p.shifts.find(y => y.id === id), e = p.event;
+      const ok = await urgentDialog({
+        title: x.in ? 'Do you have to leave?' : 'Something came up?',
+        text: `${x.in ? 'You will be checked out and' : 'Your spot opens and'} the organizers get an alert straight away, so someone can take over ${x.post}. Nothing counts against you.`,
+        extra: e.contactPhone ? html`<p class="callout">${icon('phone', 18)}<span>If you can, also call ${e.contact || 'the organizers'}: <a href="tel:${e.contactPhone}">${e.contactPhone}</a></span></p>` : '',
+        submit: 'Alert the organizers', send: f => send('urgent', { id, ...f }),
+      });
+      return ok ? 'The organizers have been alerted. Thank you for telling us' : '';
+    },
     uncover: async id => { await send('cover', { id, want: false }); return 'You are keeping this shift'; },
     cancel: async id => {
       if (!await ask("Can't come to this shift?", 'You give it up straight away, even if nobody has replaced you. To keep it covered, choose Find a replacement instead.', 'Give up this shift', true)) return '';

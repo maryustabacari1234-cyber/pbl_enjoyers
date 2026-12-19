@@ -68,6 +68,9 @@ export const COLUMNS = [
   ['events', 'info', "TEXT NOT NULL DEFAULT ''"],                // what volunteers should know
   ['events', 'self_signup', 'INTEGER NOT NULL DEFAULT 1'],       // may volunteers choose their own shifts
   ['assignments', 'wants_cover', 'INTEGER NOT NULL DEFAULT 0'],  // asked for a replacement, still responsible
+  ['assignments', 'urgent_at', 'INTEGER'],                       // something came up: the spot opened at this time and everyone was alerted
+  ['assignments', 'urgent_reason', "TEXT NOT NULL DEFAULT ''"],    // what happened, for the organizers only
+  ['assignments', 'urgent_by', "TEXT NOT NULL DEFAULT ''"],        // who raised it: the volunteer, or the organizer they called
   ['assignments', 'rating', 'INTEGER'],                          // 1 to 5 stars from an organizer, once the shift is done
   ['contributions', 'rating', 'INTEGER'],
   ['events', 'meet', "TEXT NOT NULL DEFAULT ''"], ['events', 'contact', "TEXT NOT NULL DEFAULT ''"],
@@ -126,7 +129,8 @@ export function openDb(file) {
       avail_start AS availStart, avail_end AS availEnd, avail_text AS availText, notes, token, created, pass <> '' AS hasLogin
       FROM people WHERE event_id = ? ORDER BY name COLLATE NOCASE`, eventId);
     const assignments = db.all(`SELECT a.id, a.shift_id AS shiftId, a.person_id AS personId,
-      a.checked_in_at AS checkedInAt, a.checked_out_at AS checkedOutAt, a.no_show AS noShow, a.created, a.wants_cover AS wantsCover, a.rating
+      a.checked_in_at AS checkedInAt, a.checked_out_at AS checkedOutAt, a.no_show AS noShow, a.created, a.wants_cover AS wantsCover, a.rating,
+      a.urgent_at AS urgentAt, a.urgent_reason AS urgentReason, a.urgent_by AS urgentBy
       FROM assignments a JOIN people p ON p.id = a.person_id WHERE p.event_id = ? ORDER BY a.id`, eventId);
     const busy = db.all(`SELECT me.id AS personId, s.start, s.end, po.name || ' (' || e.name || ')' AS label
       FROM people me JOIN people other ON other.email = me.email AND other.event_id <> me.event_id

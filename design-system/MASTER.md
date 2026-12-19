@@ -10,7 +10,8 @@ Friendly, calm and easy to read. Tokens live at the top of `public/style.css`.
 4. **A free spot is a button.** A dashed circle with a plus. Nobody should have to work out where a gap is.
 5. **Show, then tell.** The schedule uses position, colour and faces. Names and details appear on hover or tap, not all at once.
 6. **Order by urgency**: state of the event, then what to do next, then all posts.
-7. **Friendly, not silly.** Short and warm wording; no jokes where something is wrong.
+7. **Something came up is the one red button.** A filled red button only starts an urgent alert; the alert, the call for help and the calendar chip use the same red as Critical. The reason is for organizers only.
+8. **Friendly, not silly.** Short and warm wording; no jokes where something is wrong.
 
 ## Foundations
 

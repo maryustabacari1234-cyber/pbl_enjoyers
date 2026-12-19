@@ -1,9 +1,10 @@
 import { $, html, api, clock, day, sameDay, span, when, duration, toInput, fromInput, withTimes, toast, openDialog, ask, onSubmit, drawQr, loadScanner, copy, mark, face, gateArt, passwordField, wirePassword, address, setBase } from './lib.js';
-import { HOUR, MIN, EARLY, LABEL, shiftStatus, postStatus, byUrgency, buildAlerts, checkAssign, candidates, covers, phase, isPresent, isLate, dueAt, assignedHours, relevantAssignment, unclear, toRate } from '/shared/rules.js';
+import { HOUR, MIN, EARLY, LABEL, shiftStatus, postStatus, byUrgency, buildAlerts, checkAssign, candidates, covers, phase, isPresent, isLate, isUrgent, dueAt, assignedHours, relevantAssignment, unclear, toRate } from '/shared/rules.js';
 import { verified } from '/shared/rewards.js';
 import { decode, parseCsv, guessFields, toPeople, FIELDS } from '/shared/csv.js';
 import { applyPage, passPage } from './volunteer.js';
 import { icon } from './icons.js';
+import { urgentDialog } from './urgent.js';
 import { calendar, daySwitch, eventDays, onDay, tile as tileOf } from './calendar.js';
 import { badgeOf, levelCard, medal, star, stats } from './rewards.js';
 
@@ -24,7 +25,7 @@ const MOOD = { here: 'happy', late: 'worried', gone: 'away', left: 'away' };
 const avatar = (name, kind = '') => html`<span class="av ${kind}" aria-hidden="true">${face(name, MOOD[kind])}</span>`;
 /** Each post keeps one colour on every screen. */
 const tile = post => tileOf(post.name, S.ev.posts.findIndex(p => p.id === post.id));
-const kindOf = (a, shift) => (a.noShow ? 'gone' : isPresent(a) ? 'here' : a.checkedOutAt ? 'left' : isLate(a, shift, Date.now()) ? 'late' : 'due');
+const kindOf = (a, shift) => (isUrgent(a) || a.noShow ? 'gone' : isPresent(a) ? 'here' : a.checkedOutAt ? 'left' : isLate(a, shift, Date.now()) ? 'late' : 'due');
 
 /** One face per spot: smiling with a tick = here, plain = expected, worried = late, dashed and empty = open. */
 function spots(shift, st) {
@@ -39,6 +40,7 @@ function spots(shift, st) {
 // ---- people on a shift ----
 function attendance(a, shift) {
   const now = Date.now();
+  if (isUrgent(a)) return { text: a.checkedInAt ? `Had to leave ${clock(a.checkedOutAt)}: ${a.urgentReason}` : `Can't come: ${a.urgentReason}`, cls: 'bad' };
   if (a.noShow) return { text: 'No-show', cls: 'bad' };
   if (a.checkedOutAt) return { text: `Left ${clock(a.checkedOutAt)}`, cls: '' };
   if (a.checkedInAt) return { text: `Here since ${clock(a.checkedInAt)}`, cls: 'ok' };
@@ -50,12 +52,14 @@ function attendance(a, shift) {
 const rateStars = (a, shift) => verified(a, shift) && html`<span class="stars" role="group" aria-label="Stars for this shift">${[1, 2, 3, 4, 5].map(n => html`<button data-act="rate" data-id="${a.id}" data-n="${n}" class="${n <= (a.rating || 0) ? 'on' : ''}" aria-pressed="${a.rating === n}" aria-label="${n} of 5 stars">${star(22)}</button>`)}</span>`;
 function personActions(a, shift) {
   const now = Date.now(), ph = phase(shift, now), b = (act, label, cls = '') => html`<button class="sm ${cls}" data-act="${act}" data-id="${a.id}">${label}</button>`;
-  if (isPresent(a)) return [b('out', 'Check out'), b('undo', 'Undo')];
+  const came = ph !== 'ended' && b('urgent', 'Something came up', 'alarm-soft');
+  if (isPresent(a)) return [b('out', 'Check out'), came, b('undo', 'Undo')];
   const was = ph === 'ended' && b('confirm', 'Was here');
   if (a.checkedOutAt || a.noShow) return [rateStars(a, shift), a.noShow && was, b('undo', 'Undo')];
   return [
     ph !== 'ended' && now >= shift.start - EARLY && b('in', 'Check in', 'primary'),
     ph !== 'ended' && b('replace', 'Replace'),
+    came,
     was,
     ph !== 'upcoming' && b('noshow', 'No-show'),
     ph === 'upcoming' && b('unassign', 'Remove'),
@@ -110,12 +114,13 @@ function alertRow(a) {
     gap: () => ['user-plus', `${a.postName} needs ${plural(a.open, 'more person', 'more people')}`, `${when(shift.start, shift.end)}, ${a.phase === 'live' ? 'under way' : `starts in ${duration(shift.start - Date.now())}`}`, b('shift', a.shiftId, 'Find people', 'primary')],
     late: () => ['clock', `${a.person.name} is ${duration(a.minutes * MIN)} late`, where, [b('replace', a.assignmentId, 'Replace', 'primary'), b('in', a.assignmentId, 'Check in'), tel]],
     cover: () => ['repeat-2', `${a.person.name} wants a replacement`, where, [b('replace', a.assignmentId, 'Replace', 'primary'), tel]],
+    urgent: () => ['octagon-alert', `${a.person.name} ${a.left ? 'had to leave' : 'can\'t come'}: ${a.reason}`, `${where}, ${a.phase === 'live' ? 'under way' : `starts in ${duration(shift.start - Date.now())}`}. ${a.by === a.person.name ? 'Sent by them' : `Raised by ${a.by}`} at ${clock(a.raisedAt)}`, [b('shift', a.shiftId, 'Find people', 'primary'), tel]],
     forgotten: () => ['log-out', `${a.person.name} is still checked in`, `${where} has ended`, b('out', a.assignmentId, 'Check out', 'primary')],
     empty: () => ['calendar-plus', `${a.postName} has no shifts`, 'Nobody can be scheduled there yet', b('new-shift', a.postId, 'Add shifts', 'primary')],
     rate: () => ['star', `${plural(a.count, 'finished shift')} to rate`, 'Stars and hours decide the places in the team', b('rate-all', '', 'Rate', 'primary')],
     pending: () => ['inbox', `${plural(a.count, 'application')} to review`, 'Approved volunteers can be scheduled', b('review-pending', '', 'Review', 'primary')],
   }[a.type]();
-  return html`<li class="alert ${a.level}"><span class="disc">${icon(v[0], 20)}</span><div class="txt"><b>${v[1]}</b><span>${v[2]}</span></div><div class="row">${v[3]}</div></li>`;
+  return html`<li class="alert ${a.level} ${a.type}"><span class="disc">${icon(v[0], 20)}</span><div class="txt"><b>${v[1]}</b><span>${v[2]}</span></div><div class="row">${v[3]}</div></li>`;
 }
 function postCard(r) {
   const { post, focus } = r, open = S.open.has(post.id), now = Date.now(), live = focus?.phase === 'live';
@@ -495,6 +500,17 @@ const redraw = fn => (id, el) => { fn(id, el); render(); return false; };
 const ACT = {
   rate: async (id, el) => { const a = byId(S.ev.assignments, id), n = +el.dataset.n; await api('POST', `/assignments/${id}/rating`, { stars: a.rating === n ? null : n }); },
   'rate-all': () => { ratePanel(); return false; },
+  urgent: async id => {
+    const a = byId(S.ev.assignments, id), p = byId(S.ev.people, a.personId), first = p.name.split(' ')[0], on = isPresent(a);
+    const ok = await urgentDialog({
+      title: `${p.name} can't ${on ? 'stay' : 'come'}?`,
+      text: `Use this when ${first} tells you something came up. ${on ? `${first} is checked out,` : 'Their spot opens,'} the alert goes to the top of the dashboard and free volunteers are asked to step in.`,
+      submit: 'Raise the alert', send: f => api('POST', `/assignments/${id}/urgent`, f),
+    });
+    if (!ok) return false;
+    heard.add(`urgent-${id}`);
+    toast(`Alert raised. ${first}'s spot is open`);
+  },
   confirm: att('confirm', 'worked this shift, recorded'), in: att('in', 'is checked in'), out: att('out', 'is checked out'), noshow: att('noshow', 'is marked as a no-show'), undo: att('undo', 'is back to the previous status'),
   toggle: redraw(id => { S.open.delete(+id) || S.open.add(+id); }),
   'all-alerts': redraw(() => { S.allAlerts = !S.allAlerts; }),
@@ -691,6 +707,14 @@ function go(view) {
   if (S.view === 'history') loadLog().catch(x => toast(x.message, true));
 }
 let loading = null, again = false;
+/** Says out loud, once, when someone has just dropped out. The alert itself stays on the dashboard until it is solved. */
+const heard = new Set();
+function announceUrgent(quiet = false) {
+  for (const a of buildAlerts(S.ev, Date.now()).filter(x => x.type === 'urgent' && !heard.has(x.key))) {
+    heard.add(a.key);
+    if (!quiet) toast(`Urgent: ${a.person.name} ${a.left ? 'had to leave' : "can't come to"} ${a.postName}. Find someone on the dashboard`, true);
+  }
+}
 function refresh() {
   if (loading) { again = true; return loading; }
   const id = S.ev.event.id;
@@ -701,6 +725,7 @@ function refresh() {
       if (S.ev.event.id === id) S.ev = st;
     } while (again);
   })().finally(() => { loading = null; })).then(() => {
+    announceUrgent();
     render();
     if (S.view === 'history' && S.log.length <= 50) return loadLog();
   });
@@ -708,6 +733,7 @@ function refresh() {
 async function selectEvent(id) {
   const st = await api('GET', `/events/${id}/state`);
   S.ev = st;
+  announceUrgent(true); // what was already there when the event opened is on the dashboard, not news
   S.open.clear(); S.scanned = S.picked = S.day = null; S.hp = '';
   localStorage.setItem('event', id);
   listen(id);
