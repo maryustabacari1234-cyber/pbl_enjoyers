@@ -43,6 +43,14 @@ A day calendar: time runs down, one column per post in the post's colour, a line
 - Volunteers see the same calendar with three signs: mine, free spot, wants a replacement. Shifts they cannot take are grey, and say why when tapped.
 - Never show volunteers a control they may not use.
 
+## Recognition
+
+- Secondary everywhere: shifts come first on Account, progress second. Nothing about XP in the calendar, at check-in or on the dashboard.
+- Badges are rosettes in the soft palette with one Lucide icon. Locked ones are grey with a thin progress bar.
+- One small thank-you dialog per new badge, only on Account and Badges. No streaks, reminders, confetti or lost points.
+- Team starts with what everyone did together, then a podium for places 1 to 3 in muted gold, silver and bronze (used nowhere else), then everyone. Nobody is shown as last: people without points are listed by name.
+- Stars are gold only when given. An unrated person is "New", never zero.
+
 ## Phones
 
 - Bottom bar with a raised Check-in button in the middle.

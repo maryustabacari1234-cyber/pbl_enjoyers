@@ -1,10 +1,12 @@
 import http from 'node:http';
+import { networkInterfaces } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { extname, join, sep } from 'node:path';
 import { openDb } from './db.js';
-import { HOUR, EARLY, MIN, checkAssign, candidates, findClash, phase, covers, isPresent } from './shared/rules.js';
+import { HOUR, EARLY, MIN, checkAssign, candidates, findClash, phase, covers, isPresent, dueAt } from './shared/rules.js';
+import { progress, ranking, verified, SHOWCASE, STARS } from './shared/rewards.js';
 import { plain } from './shared/csv.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
@@ -66,7 +68,9 @@ const strong = p => need(typeof p === 'string' && p.length >= 8 && p.length <= 2
 // Rendered in the reader's own time zone by the client.
 const span = s => `[[${s.start}|${s.end}]]`;
 
-export function createApp(db) {
+/** `publicUrl` is the address phones can reach, used in QR codes and links when the app is open on localhost. */
+export function createApp(db, { publicUrl = '' } = {}) {
+  const baseFor = c => (publicUrl && /^(localhost|127\.0\.0\.1)(:|$)/.test(c.req.headers.host || '') ? publicUrl : undefined);
   const streams = new Map(); // eventId -> Set(res)
   const hits = new Map();
   const routes = [];
@@ -117,7 +121,7 @@ export function createApp(db) {
 
   // ---- accounts ----
   const hasUsers = () => !!db.get('SELECT 1 FROM users LIMIT 1');
-  route('GET', '/api/me', c => ({ user: c.user, needsSetup: !hasUsers() }), true);
+  route('GET', '/api/me', c => ({ user: c.user, needsSetup: !hasUsers(), base: baseFor(c) }), true);
   route('POST', '/api/setup', c => {
     need(!hasUsers(), 'This installation is already set up', 403);
     login(c, addUser(c.body));
@@ -142,12 +146,16 @@ export function createApp(db) {
   route('POST', '/api/team', c => ({ id: addUser(c.body) }));
 
   // ---- events ----
-  const eventBody = (b, old = { info: '', selfSignup: true }) => ({ name: str(b.name, 'Event name'), location: str(b.location, 'Location', { optional: true }), ...range(b),
-    info: b.info === undefined ? old.info : str(b.info, 'Information', { optional: true, max: 4000 }), selfSignup: typeof b.selfSignup === 'boolean' ? b.selfSignup : old.selfSignup });
+  // What volunteers read on their Info page: field, column, label, longest text.
+  const INFO = [['info', 'info', 'Good to know', 4000], ['meet', 'meet', 'Where to go first', 200], ['contact', 'contact', 'Contact person', 120], ['contactPhone', 'contact_phone', 'Contact phone', 40], ['bring', 'bring', 'What to bring', 500]];
+  const saveInfo = (id, e) => db.run(`UPDATE events SET ${INFO.map(([, col]) => `${col} = ?`).join(', ')} WHERE id = ?`, ...INFO.map(([k]) => e[k]), id);
+  const eventBody = (b, old = { info: '', meet: '', contact: '', contactPhone: '', bring: '', selfSignup: true }) => ({ name: str(b.name, 'Event name'), location: str(b.location, 'Location', { optional: true }), ...range(b),
+    ...Object.fromEntries(INFO.map(([k, , label, max]) => [k, b[k] === undefined ? old[k] : str(b[k], label, { optional: true, max })])), selfSignup: typeof b.selfSignup === 'boolean' ? b.selfSignup : old.selfSignup });
   route('GET', '/api/events', () => db.all('SELECT id, name, location, start, end FROM events ORDER BY start DESC'));
   route('POST', '/api/events', c => {
     const e = eventBody(c.body);
-    const id = db.insert('INSERT INTO events (name, location, start, end, slug, info, self_signup) VALUES (?,?,?,?,?,?,?)', e.name, e.location, e.start, e.end, token(9), e.info, e.selfSignup ? 1 : 0);
+    const id = db.insert('INSERT INTO events (name, location, start, end, slug, self_signup) VALUES (?,?,?,?,?,?)', e.name, e.location, e.start, e.end, token(9), e.selfSignup ? 1 : 0);
+    saveInfo(id, e);
     db.log(id, c.user.name, 'event', `created the event ${e.name}`);
     return { id };
   });
@@ -160,7 +168,8 @@ export function createApp(db) {
     } else {
       const e = eventBody(c.body, st.event);
       need(st.shifts.every(s => s.start >= e.start && s.end <= e.end), 'Some shifts fall outside these times. Move those shifts first.', 409);
-      db.run('UPDATE events SET name = ?, location = ?, start = ?, end = ?, info = ?, self_signup = ? WHERE id = ?', e.name, e.location, e.start, e.end, e.info, e.selfSignup ? 1 : 0, id);
+      db.run('UPDATE events SET name = ?, location = ?, start = ?, end = ?, self_signup = ? WHERE id = ?', e.name, e.location, e.start, e.end, e.selfSignup ? 1 : 0, id);
+      saveInfo(id, e);
       if (e.selfSignup !== st.event.selfSignup) db.log(id, c.user.name, 'event', `${e.selfSignup ? 'let volunteers choose' : 'stopped volunteers choosing'} their own shifts`);
       db.log(id, c.user.name, 'event', `updated the event details: ${e.name}, ${span(e)}`);
     }
@@ -285,6 +294,10 @@ export function createApp(db) {
     const { st, person } = ofPerson(c.p.id), v = personBody(c.body, st);
     need(!st.people.some(p => p.id !== person.id && p.email === v[1]), 'Another volunteer already uses that email', 409);
     db.run('UPDATE people SET name=?, email=?, phone=?, preferred_post_id=?, avail_start=?, avail_end=?, notes=? WHERE id=?', ...v, person.id);
+    if (v[1] !== person.email) { // a corrected address takes what was earned at this event along
+      db.run('UPDATE contributions SET email = ? WHERE email = ? AND event_key = ?', v[1], person.email, st.event.slug);
+      db.run('INSERT OR IGNORE INTO profiles (email, ranked, showcase) SELECT ?, ranked, showcase FROM profiles WHERE email = ?', v[1], person.email);
+    }
     db.log(st.event.id, c.user.name, 'volunteer', `updated the details of ${v[0]}`);
     return { changed: st.event.id };
   });
@@ -388,6 +401,11 @@ export function createApp(db) {
         need(!a.checkedInAt, `${person.name} has already checked in`, 409);
         need(now >= shift.start, 'The shift has not started yet', 409);
         set(null, null, 1); text = `marked ${person.name} as a no-show at`; break;
+      case 'confirm': // the organizer corrects a record after the fact
+        need(!a.checkedInAt, `${person.name} is already checked in`, 409);
+        need(now >= shift.end, 'The shift has not ended yet. Check them in instead.', 409);
+        free();
+        set(Math.min(dueAt(a, shift), shift.end - MIN), shift.end, 0); text = `confirmed that ${person.name} worked at`; break;
       case 'undo':
         need(a.checkedInAt || a.noShow, 'There is nothing to undo', 409);
         if (a.noShow || a.checkedOutAt) free();
@@ -396,7 +414,17 @@ export function createApp(db) {
         break;
       default: need(false, 'Unknown attendance action');
     }
+    db.record(a.id);
     db.log(st.event.id, c.user.name, 'attendance', `${text} ${post.name}, ${span(shift)}`, post.id);
+    return { changed: st.event.id };
+  });
+  route('POST', '/api/assignments/:id/rating', c => {
+    const { st, a, shift, post, person } = ofAssignment(c.p.id), n = c.body.stars;
+    need(n === null || (Number.isInteger(n) && n >= 1 && n <= STARS), `Choose 1 to ${STARS} stars`);
+    need(verified(a, shift), 'Only a finished shift can be rated: checked in and out, and there for at least half of it', 409);
+    db.run('UPDATE assignments SET rating = ? WHERE id = ?', n, a.id);
+    db.record(a.id);
+    db.log(st.event.id, c.user.name, 'attendance', n ? `gave ${person.name} ${n} of ${STARS} stars for ${post.name}, ${span(shift)}` : `removed the stars of ${person.name} for ${post.name}, ${span(shift)}`, post.id);
     return { changed: st.event.id };
   });
   route('GET', '/api/lookup/:token', c => {
@@ -404,6 +432,14 @@ export function createApp(db) {
     need(r, 'This QR code is not a volunteer pass', 404);
     return r;
   });
+
+  // ---- recognition: calculated in shared/rewards.js from verified shifts ----
+  const profileOf = mail => { const x = db.get('SELECT ranked, showcase FROM profiles WHERE email = ?', mail); return { ranked: x ? !!x.ranked : true, showcase: x?.showcase ? x.showcase.split(',') : [] }; };
+  const progressOf = mail => {
+    const p = progress(db.verified(mail), Date.now()), mine = profileOf(mail), has = k => p.badges.some(b => b.key === k && b.at);
+    return { ...p, log: p.log.slice(0, 50), ranked: mine.ranked, showcase: mine.showcase.filter(has) };
+  };
+  route('GET', '/api/people/:id/progress', c => progressOf(ofPerson(c.p.id).person.email));
 
   // ---- history ----
   route('GET', '/api/events/:id/activity', c => {
@@ -460,9 +496,10 @@ export function createApp(db) {
   }
   route('GET', '/api/public/pass/:token', c => {
     const { st, person } = byToken(c.p.token), now = Date.now(), { event } = st;
-    const out = { event: { name: event.name, location: event.location, start: event.start, end: event.end }, name: person.name, status: person.status, hasLogin: !!person.hasLogin, posts: [], shifts: [], calendar: [] };
+    const out = { base: baseFor(c), event: { name: event.name, location: event.location, start: event.start, end: event.end }, name: person.name, status: person.status, hasLogin: !!person.hasLogin, posts: [], shifts: [], calendar: [] };
     if (person.status !== 'approved') return out;
-    Object.assign(out.event, { info: event.info, selfSignup: event.selfSignup });
+    out.progress = progressOf(person.email);
+    Object.assign(out.event, Object.fromEntries(INFO.map(([k]) => [k, event[k]])), { selfSignup: event.selfSignup });
     out.posts = st.posts;
     out.calendar = st.shifts.map(s => {
       const on = st.assignments.filter(a => a.shiftId === s.id && covers(a, s, now));
@@ -512,6 +549,35 @@ export function createApp(db) {
     db.run('INSERT INTO assignments (shift_id, person_id, created) VALUES (?,?,?)', shift.id, person.id, now);
     db.log(st.event.id, person.name, 'schedule', old ? `took over from ${pick(st.people, old.personId).name} at ${post.name}, ${span(shift)}` : `took a free spot at ${post.name}, ${span(shift)}`, post.id);
     return { changed: st.event.id };
+  }, true);
+  route('POST', '/api/public/pass/:token/profile', c => {
+    const { person } = byToken(c.p.token), now = progressOf(person.email), b = c.body;
+    need(person.status === 'approved', 'The organizers have not approved you for this event', 403);
+    const ranked = typeof b.ranked === 'boolean' ? b.ranked : now.ranked, show = b.showcase === undefined ? now.showcase : b.showcase;
+    need(Array.isArray(show) && show.length <= SHOWCASE && new Set(show).size === show.length, `Choose up to ${SHOWCASE} badges`);
+    need(show.every(k => now.badges.some(x => x.key === k && x.at)), 'You can only show badges you have earned');
+    db.run('INSERT OR REPLACE INTO profiles (email, ranked, showcase) VALUES (?,?,?)', person.email, ranked ? 1 : 0, show.join(','));
+    return {};
+  }, true);
+  route('GET', '/api/public/pass/:token/ranking', c => {
+    const { st, person } = byToken(c.p.token), now = Date.now();
+    need(person.status === 'approved', 'The organizers have not approved you for this event', 403);
+    const everyone = new Map(), here = new Set(st.people.filter(p => p.status === 'approved').map(p => p.email));
+    const entry = (mail, name) => { const x = everyone.get(mail) || { mail, rows: [] }; x.name = name; everyone.set(mail, x); return x; };
+    for (const p of db.all("SELECT email, name FROM people WHERE status = 'approved' ORDER BY created")) entry(p.email, p.name);
+    for (const r of db.allVerified()) entry(r.email, everyone.get(r.email)?.name || r.name).rows.push(r);
+    const people = [...everyone.values()].map(x => ({ ...x, ...profileOf(x.mail) }));
+    const board = key => {
+      const placed = ranking(people.filter(x => x.ranked), now, key), done = new Set(placed.map(x => x.mail));
+      // Everyone else in the team is listed by name. People who opted out look the same as people who have not started.
+      const rest = people.filter(x => !done.has(x.mail) && (!key || here.has(x.mail))).sort((a, b) => a.name.localeCompare(b.name));
+      const who = x => ({ me: x.mail === person.email, name: x.mail === person.email ? x.name : shortName(x.name) }), rows = people.flatMap(x => x.rows).filter(r => !key || r.eventKey === key);
+      return {
+        list: placed.map(x => ({ ...who(x), place: x.place, points: x.points, rating: x.rating, hours: x.hours, level: x.level, badges: [...new Set([...x.showcase.filter(k => x.earned.includes(k)), ...x.earned])].slice(0, SHOWCASE) })),
+        rest: rest.map(who), people: placed.length + rest.length, hours: Math.round(rows.reduce((n, r) => n + r.ms, 0) / HOUR), shifts: rows.length,
+      };
+    };
+    return { ranked: profileOf(person.email).ranked, event: board(st.event.slug), all: board(null) };
   }, true);
   route('POST', '/api/public/pass/:token/password', c => {
     const { person } = byToken(c.p.token), old = db.get('SELECT pass FROM people WHERE id = ?', person.id).pass;
@@ -590,8 +656,15 @@ export function createApp(db) {
   });
 }
 
+/** PUBLIC_URL, or this computer's address on the local network when the app accepts other devices. */
+export function reachable(host, port) {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/+$/, '');
+  const ip = host === '0.0.0.0' && Object.values(networkInterfaces()).flat().find(x => x.family === 'IPv4' && !x.internal)?.address;
+  return ip ? `http://${ip}:${port}` : '';
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const port = Number(process.env.PORT) || 3000, host = process.env.HOST || '127.0.0.1';
-  createApp(openDb(process.env.DB || join(ROOT, 'data/app.db')))
+  createApp(openDb(process.env.DB || join(ROOT, 'data/app.db')), { publicUrl: reachable(host, port) })
     .listen(port, host, () => console.log(`Running at http://localhost:${port}`));
 }

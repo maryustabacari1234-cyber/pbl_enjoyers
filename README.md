@@ -8,6 +8,7 @@ Needs Node 24 or newer.
 
     npm install
     npm run demo     # invented live event, stored in data/demo.db
+    npm run demo:phone  # the same, also open to phones on your network
     npm start        # your real, empty installation, stored in data/app.db
     npm test
 
@@ -18,8 +19,9 @@ Open http://localhost:3000. The first visit asks you to create the first organiz
 | `PORT` | 3000 | Port |
 | `HOST` | 127.0.0.1 | Set to `0.0.0.0` to accept other devices. Create the first account before doing so. |
 | `DB` | data/app.db | Database file. Back this file up. |
+| `PUBLIC_URL` | | Address to put in QR codes and links when you open the app on localhost. With `HOST=0.0.0.0` this computer's network address is used by itself. |
 
-Phones need to reach the server, and the in-app camera scanner only works over https (a browser rule). Put the app behind an https proxy that passes `Host` and sets `X-Forwarded-Proto`. QR codes and shared links use the address the page was opened with.
+Phones need to reach the server, and the in-app camera scanner only works over https (a browser rule). Put the app behind an https proxy that passes `Host` and sets `X-Forwarded-Proto`. QR codes and shared links use the address the page was opened with, or the one above on localhost. A code that says localhost cannot be opened on a phone.
 
 ## Two roles
 
@@ -33,6 +35,20 @@ Phones need to reach the server, and the in-app camera scanner only works over h
 | Contact details and notes | Yes | Only their own name |
 
 The server enforces this: volunteers never get an organizer session, and every volunteer request is limited to the person who owns the personal link. Whoever asked for a replacement stays responsible until someone takes over. Organizers can switch off "Volunteers can choose their own shifts" per event (Edit event), and write the information volunteers see there. If a personal link leaks or a password is forgotten, use New link on the volunteer.
+
+## Stars, places, badges and XP
+
+A quiet second layer for volunteers; it never affects planning. Rules live in `shared/rewards.js`.
+
+- **What counts:** a shift where an organizer checked the person in and out and they stayed at least half of it. Accepting a shift, or repeated check-ins, earn nothing.
+- **XP:** 50 per shift (up to 2 a day), 100 per completed event, 50 more for the first event, 30 once per event for the team challenge (everyone needed on a shift of two or more came). Five levels, at 0, 150, 500, 1200 and 2500 XP.
+- **No double or lost XP:** only verified shifts are stored; XP, badges and places are calculated from them. Correcting attendance corrects the XP. Deleting a shift or event later takes nothing away.
+- **Corrections:** open an ended shift and use Was here, No-show or Undo.
+- **Stars:** after a finished shift an organizer gives 1 to 5 stars (Dashboard > Rate, or in the shift). Volunteers see averages, not who rated.
+- **Places:** points are the hours of each shift times its stars; a shift without stars counts as 3, and a third shift on one day adds no points. Per event and over all events.
+- **Team page:** lists every approved volunteer by first name and initial. Who turns off Show my place appears by name only.
+
+Badges count across events by email address. To add one, add a line to `BADGES`.
 
 ## How the status colours work
 
@@ -55,8 +71,8 @@ Volunteers > Import a list reads CSV files from Google Forms, Sheets or Excel an
 - `server.js` API, sign-in, live updates. `db.js` schema and queries.
 - `shared/rules.js` status, alerts, scheduling conflicts, candidate ranking.
 - `public/style.css` look and feel; rules in `design-system/MASTER.md`. Light by default; dark is in the account menu.
-- `public/app.js` organizer app. `public/volunteer.js` application form and volunteer app. `public/calendar.js` the calendar both use.
+- `public/app.js` organizer app. `public/volunteer.js` application form and volunteer app. `public/calendar.js` the calendar both use. `public/rewards.js` how badges and progress look.
 
 ## Deliberately left out
 
-Chat, gamification, analytics, AI and roles beyond these two. Every organizer account can manage every event. The app does not send email: organizers share personal links themselves.
+Chat, analytics, AI and roles beyond these two. Every organizer account can manage every event. The app does not send email: organizers share personal links themselves.

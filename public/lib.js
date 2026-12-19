@@ -113,6 +113,12 @@ export const wirePassword = el => el.querySelectorAll('[data-show]').forEach(b =
   i.type = show ? 'text' : 'password'; b.textContent = show ? 'Hide' : 'Show'; b.setAttribute('aria-pressed', show);
 }; });
 
+// ---- addresses for QR codes and shared links ----
+// On localhost a link would only work on this computer, so the server tells us the address phones can reach.
+let base = '';
+export const setBase = b => { if (b) base = b; };
+export const address = path => (base || location.origin) + path;
+
 // ---- QR ----
 let qrLoad;
 const script = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('Could not load the QR tools')); document.head.append(s); });

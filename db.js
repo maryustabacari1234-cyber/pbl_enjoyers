@@ -1,6 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { GRACE, dueAt } from './shared/rules.js';
+import { verified } from './shared/rewards.js';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -43,6 +45,14 @@ CREATE TABLE IF NOT EXISTS activity (
   id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL, post_id INTEGER, at INTEGER NOT NULL,
   actor TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL
 );
+-- Verified shifts, the only source of XP and badges (shared/rewards.js). They name the event and post
+-- themselves, so volunteers keep what they earned when an organizer later deletes a shift or an event.
+CREATE TABLE IF NOT EXISTS contributions (
+  key TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL, event_key TEXT NOT NULL, event_name TEXT NOT NULL, event_end INTEGER NOT NULL,
+  shift_key TEXT NOT NULL, post TEXT NOT NULL, start INTEGER NOT NULL, ms INTEGER NOT NULL, on_time INTEGER NOT NULL, team INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS contributions_email ON contributions(email);
+CREATE TABLE IF NOT EXISTS profiles (email TEXT PRIMARY KEY, ranked INTEGER NOT NULL DEFAULT 1, showcase TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS activity_event ON activity(event_id, id);
 CREATE INDEX IF NOT EXISTS assignments_person ON assignments(person_id);
 CREATE INDEX IF NOT EXISTS shifts_post ON shifts(post_id);
@@ -55,6 +65,7 @@ export function openDb(file) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
   const raw = new DatabaseSync(file);
   raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
+  const firstRewards = !raw.prepare("SELECT 1 FROM sqlite_master WHERE name = 'contributions'").get();
   raw.exec(SCHEMA);
   // Columns added after the first version, so older databases keep working.
   for (const [table, column, type] of [
@@ -63,6 +74,10 @@ export function openDb(file) {
     ['events', 'info', "TEXT NOT NULL DEFAULT ''"],                // what volunteers should know
     ['events', 'self_signup', 'INTEGER NOT NULL DEFAULT 1'],       // may volunteers choose their own shifts
     ['assignments', 'wants_cover', 'INTEGER NOT NULL DEFAULT 0'],  // asked for a replacement, still responsible
+    ['assignments', 'rating', 'INTEGER'],                          // 1 to 5 stars from an organizer, once the shift is done
+    ['contributions', 'rating', 'INTEGER'],
+    ['events', 'meet', "TEXT NOT NULL DEFAULT ''"], ['events', 'contact', "TEXT NOT NULL DEFAULT ''"],
+    ['events', 'contact_phone', "TEXT NOT NULL DEFAULT ''"], ['events', 'bring', "TEXT NOT NULL DEFAULT ''"],
   ]) if (!raw.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === column)) raw.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   const cache = new Map();
   const st = sql => cache.get(sql) || (cache.set(sql, raw.prepare(sql)), cache.get(sql));
@@ -90,7 +105,7 @@ export function openDb(file) {
       avail_start AS availStart, avail_end AS availEnd, avail_text AS availText, notes, token, created, pass <> '' AS hasLogin
       FROM people WHERE event_id = ? ORDER BY name COLLATE NOCASE`, eventId);
     const assignments = db.all(`SELECT a.id, a.shift_id AS shiftId, a.person_id AS personId,
-      a.checked_in_at AS checkedInAt, a.checked_out_at AS checkedOutAt, a.no_show AS noShow, a.created, a.wants_cover AS wantsCover
+      a.checked_in_at AS checkedInAt, a.checked_out_at AS checkedOutAt, a.no_show AS noShow, a.created, a.wants_cover AS wantsCover, a.rating
       FROM assignments a JOIN people p ON p.id = a.person_id WHERE p.event_id = ? ORDER BY a.id`, eventId);
     const busy = db.all(`SELECT me.id AS personId, s.start, s.end, po.name || ' (' || e.name || ')' AS label
       FROM people me JOIN people other ON other.email = me.email AND other.event_id <> me.event_id
@@ -99,11 +114,31 @@ export function openDb(file) {
       WHERE me.event_id = ? AND s.end > ? AND s.start < ?`, eventId, e.start, e.end);
     for (const p of people) p.busy = busy.filter(b => b.personId === p.id).map(({ start, end, label }) => ({ start, end, label }));
     return {
-      event: { id: e.id, name: e.name, location: e.location, start: e.start, end: e.end, slug: e.slug, applyOpen: !!e.apply_open, selfSignup: !!e.self_signup, info: e.info },
+      event: { id: e.id, name: e.name, location: e.location, start: e.start, end: e.end, slug: e.slug, applyOpen: !!e.apply_open, selfSignup: !!e.self_signup, info: e.info, meet: e.meet, contact: e.contact, contactPhone: e.contact_phone, bring: e.bring },
       posts, shifts, people,
       assignments: assignments.map(a => ({ ...a, noShow: !!a.noShow, wantsCover: !!a.wantsCover })),
     };
   };
+
+  /** Brings the verified-shift record of one assignment in line with its attendance. */
+  db.record = assignmentId => {
+    const a = db.get(`SELECT a.id, a.created, a.checked_in_at AS checkedInAt, a.checked_out_at AS checkedOutAt, a.no_show AS noShow, a.rating,
+      s.id AS shiftId, s.start, s.end, s.needed, p.email, p.name, po.name AS post, e.slug, e.name AS event, e.end AS eventEnd
+      FROM assignments a JOIN shifts s ON s.id = a.shift_id JOIN posts po ON po.id = s.post_id JOIN events e ON e.id = po.event_id JOIN people p ON p.id = a.person_id WHERE a.id = ?`, assignmentId);
+    const key = `${a.id}-${a.created}`, shiftKey = `${a.slug}-${a.shiftId}`, ms = verified(a, a);
+    if (ms) db.run(`INSERT OR REPLACE INTO contributions (key, email, name, event_key, event_name, event_end, shift_key, post, start, ms, on_time, at, rating) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      key, a.email, a.name, a.slug, a.event, a.eventEnd, shiftKey, a.post, a.start, ms, a.checkedInAt <= dueAt(a, a) + GRACE ? 1 : 0, a.checkedOutAt, a.rating);
+    else db.run('DELETE FROM contributions WHERE key = ?', key);
+    // The team challenge: every spot of a shift for two or more was filled by someone who came.
+    const came = db.get('SELECT count(*) AS n FROM assignments WHERE shift_id = ? AND checked_in_at IS NOT NULL AND no_show = 0', a.shiftId).n;
+    db.run('UPDATE contributions SET team = ? WHERE shift_key = ?', a.needed > 1 && came >= a.needed ? 1 : 0, shiftKey);
+  };
+  // An event that still exists may have been renamed or extended since.
+  const VERIFIED = `SELECT c.email, c.name, c.event_key AS eventKey, coalesce(e.name, c.event_name) AS eventName, coalesce(e.end, c.event_end) AS eventEnd,
+    c.post, c.start, c.ms, c.on_time AS onTime, c.team, c.at, c.rating FROM contributions c LEFT JOIN events e ON e.slug = c.event_key`;
+  db.verified = email => db.all(`${VERIFIED} WHERE c.email = ?`, email);
+  db.allVerified = () => db.all(`${VERIFIED} ORDER BY c.at`);
+  if (firstRewards) db.tx(() => { for (const a of db.all('SELECT id FROM assignments WHERE checked_out_at IS NOT NULL')) db.record(a.id); });
 
   db.log = (eventId, actor, kind, text, postId = null) =>
     db.run('INSERT INTO activity (event_id, post_id, at, actor, kind, text) VALUES (?,?,?,?,?,?)', eventId, postId, Date.now(), actor, kind, text);

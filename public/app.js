@@ -1,9 +1,11 @@
-import { $, html, api, clock, day, sameDay, span, when, duration, toInput, fromInput, withTimes, toast, openDialog, ask, onSubmit, drawQr, loadScanner, copy, mark, face, gateArt, passwordField, wirePassword } from './lib.js';
-import { HOUR, MIN, EARLY, LABEL, shiftStatus, postStatus, byUrgency, buildAlerts, checkAssign, candidates, covers, phase, isPresent, isLate, dueAt, assignedHours, relevantAssignment, unclear } from '/shared/rules.js';
+import { $, html, api, clock, day, sameDay, span, when, duration, toInput, fromInput, withTimes, toast, openDialog, ask, onSubmit, drawQr, loadScanner, copy, mark, face, gateArt, passwordField, wirePassword, address, setBase } from './lib.js';
+import { HOUR, MIN, EARLY, LABEL, shiftStatus, postStatus, byUrgency, buildAlerts, checkAssign, candidates, covers, phase, isPresent, isLate, dueAt, assignedHours, relevantAssignment, unclear, toRate } from '/shared/rules.js';
+import { verified } from '/shared/rewards.js';
 import { decode, parseCsv, guessFields, toPeople, FIELDS } from '/shared/csv.js';
 import { applyPage, passPage } from './volunteer.js';
 import { icon } from './icons.js';
 import { calendar, daySwitch, eventDays, onDay, tile as tileOf } from './calendar.js';
+import { badgeOf, levelCard, medal, star, stats } from './rewards.js';
 
 const app = $('#app');
 const VIEWS = { dashboard: 'Dashboard', schedule: 'Schedule', checkin: 'Check-in', volunteers: 'Volunteers', history: 'History' };
@@ -44,13 +46,17 @@ function attendance(a, shift) {
   if (a.wantsCover && phase(shift, now) === 'upcoming') return { text: 'Wants a replacement', cls: 'warn' };
   return { text: phase(shift, now) === 'ended' ? 'Not recorded' : 'Expected', cls: '' };
 }
+/** Five stars for a finished shift. Tapping the same star again removes them. */
+const rateStars = (a, shift) => verified(a, shift) && html`<span class="stars" role="group" aria-label="Stars for this shift">${[1, 2, 3, 4, 5].map(n => html`<button data-act="rate" data-id="${a.id}" data-n="${n}" class="${n <= (a.rating || 0) ? 'on' : ''}" aria-pressed="${a.rating === n}" aria-label="${n} of 5 stars">${star(22)}</button>`)}</span>`;
 function personActions(a, shift) {
   const now = Date.now(), ph = phase(shift, now), b = (act, label, cls = '') => html`<button class="sm ${cls}" data-act="${act}" data-id="${a.id}">${label}</button>`;
   if (isPresent(a)) return [b('out', 'Check out'), b('undo', 'Undo')];
-  if (a.checkedOutAt || a.noShow) return b('undo', 'Undo');
+  const was = ph === 'ended' && b('confirm', 'Was here');
+  if (a.checkedOutAt || a.noShow) return [rateStars(a, shift), a.noShow && was, b('undo', 'Undo')];
   return [
     ph !== 'ended' && now >= shift.start - EARLY && b('in', 'Check in', 'primary'),
     ph !== 'ended' && b('replace', 'Replace'),
+    was,
     ph !== 'upcoming' && b('noshow', 'No-show'),
     ph === 'upcoming' && b('unassign', 'Remove'),
   ];
@@ -107,6 +113,7 @@ function alertRow(a) {
     cover: () => ['repeat-2', `${a.person.name} wants a replacement`, where, [b('replace', a.assignmentId, 'Replace', 'primary'), tel]],
     forgotten: () => ['log-out', `${a.person.name} is still checked in`, `${where} has ended`, b('out', a.assignmentId, 'Check out', 'primary')],
     empty: () => ['calendar-plus', `${a.postName} has no shifts`, 'Nobody can be scheduled there yet', b('new-shift', a.postId, 'Add shifts', 'primary')],
+    rate: () => ['star', `${plural(a.count, 'finished shift')} to rate`, 'Stars and hours decide the places in the team', b('rate-all', '', 'Rate', 'primary')],
     pending: () => ['inbox', `${plural(a.count, 'application')} to review`, 'Approved volunteers can be scheduled', b('review-pending', '', 'Review', 'primary')],
   }[a.type]();
   return html`<li class="alert ${a.level}"><span class="disc">${icon(v[0], 20)}</span><div class="txt"><b>${v[1]}</b><span>${v[2]}</span></div><div class="row">${v[3]}</div></li>`;
@@ -324,14 +331,21 @@ function shiftPanel(id, replacing = null) {
   };
   openPanel(draw);
 }
+function ratePanel() {
+  const ids = toRate(S.ev).map(a => a.id); // stays the same while rating, so rows do not jump away
+  openPanel(() => html`${closeBtn}<h2>Rate finished shifts</h2><p class="hint">How did it go? Volunteers see their average, not who rated them.</p><ul class="roster">${ids.map(id => byId(S.ev.assignments, id)).filter(Boolean).map(a => { const p = byId(S.ev.people, a.personId), s = byId(S.ev.shifts, a.shiftId); return html`<li>${avatar(p.name)}<div class="who col"><b>${p.name}</b><span class="hint">${postOf(s).name}, ${when(s.start, s.end)}</span></div><div class="row">${rateStars(a, s)}</div></li>`; })}</ul><footer class="row"><button class="primary" data-act="close">Done</button></footer>`);
+}
 function personPanel(id) {
+  let g = null;
+  if (byId(S.ev.people, id).status === 'approved') api('GET', `/people/${id}/progress`).then(x => { g = x; render(); paintQr(); }).catch(() => {});
   openPanel(() => {
     const p = byId(S.ev.people, id), [lvl, label] = STATUS[p.status];
     const mine = S.ev.assignments.filter(a => a.personId === p.id).map(a => ({ a, s: byId(S.ev.shifts, a.shiftId) })).sort((x, y) => x.s.start - y.s.start);
     return html`${closeBtn}<div class="cell lead-in">${avatar(p.name)}<div><h2>${p.name}</h2>${badge(lvl, label)}</div></div>
       <p><a href="mailto:${p.email}">${p.email}</a>${p.phone && html`<br><a href="tel:${p.phone}">${p.phone}</a>`}</p>
       <p>Prefers: ${prefName(p)}<br>Available: ${availability(p)}</p>${p.notes && html`<p class="note">${p.notes}</p>`}
-      <h3>Shifts</h3>${mine.length ? html`<ul class="roster">${mine.map(({ a, s }) => html`<li><div class="who col"><button class="link" data-act="shift" data-id="${s.id}">${postOf(s).name}</button><span class="hint">${when(s.start, s.end)}, ${attendance(a, s).text}</span></div></li>`)}</ul>` : html`<p class="hint">Not scheduled yet.</p>`}
+      <h3>Shifts</h3>${mine.length ? html`<ul class="roster">${mine.map(({ a, s }) => html`<li><div class="who col"><button class="link" data-act="shift" data-id="${s.id}">${postOf(s).name}</button><span class="hint">${when(s.start, s.end)}, ${attendance(a, s).text}</span></div>${rateStars(a, s) || ''}</li>`)}</ul>` : html`<p class="hint">Not scheduled yet.</p>`}
+      ${g?.shifts ? html`<h3>Contribution</h3><div class="vcard contrib">${levelCard(g)}${stats(g)}<div class="minis">${g.badges.filter(b => b.at).map(b => medal(b.key, { size: 44, label: badgeOf(b.key).name }))}</div></div>` : ''}
       ${p.status === 'approved' ? html`<h3>Check-in pass</h3><div class="qr" data-qr="${p.token}"></div><button data-act="copy-pass" data-id="${p.id}">${icon('copy', 18)}Copy personal link</button><button class="quiet" data-act="reset-access" data-id="${p.id}">New link</button><p class="hint">The link opens ${p.name}'s own volunteer page. ${p.hasLogin ? 'They can also sign in with their email and password.' : 'They can set a password there to sign in without the link.'}</p>` : ''}
       <footer class="row"><button data-act="edit-person" data-id="${p.id}">Edit</button>${p.status !== 'approved' ? html`<button class="primary" data-act="approve" data-id="${p.id}">Approve</button>` : ''}${p.status !== 'declined' ? html`<button class="danger" data-act="decline" data-id="${p.id}">Decline</button>` : ''}</footer>`;
   });
@@ -339,7 +353,7 @@ function personPanel(id) {
 }
 function paintQr() {
   const el = panel && $('[data-qr]', panel.el);
-  if (el && !el.firstChild) drawQr(el, `${location.origin}/checkin/${el.dataset.qr}`).catch(e => toast(e.message, true));
+  if (el && !el.firstChild) drawQr(el, address(`/checkin/${el.dataset.qr}`)).catch(e => toast(e.message, true));
 }
 
 // ---- forms ----
@@ -355,7 +369,10 @@ const times = (s, e) => html`<div class="two"><label>Starts<input type="datetime
 function eventForm(e) {
   const t = new Date(); t.setDate(t.getDate() + 7); t.setHours(9, 0, 0, 0);
   form(e ? 'Edit event' : 'New event', html`<label>Name<input name="name" required maxlength="120" value="${e?.name}"></label><label>Location<input name="location" maxlength="120" value="${e?.location}"></label>${times(e?.start ?? t.getTime(), e?.end ?? t.getTime() + 8 * HOUR)}
-    <label>Information for volunteers <span class="opt">who to call, what to bring, where to park</span><textarea name="info" rows="4" maxlength="4000">${e?.info}</textarea></label>
+    <h3 style="margin:8px 0 0">For the volunteers' Info page</h3><label>Where to go first<input name="meet" maxlength="200" value="${e?.meet}" placeholder="Registration desk at the main gate"></label>
+    <div class="two"><label>Contact person<input name="contact" maxlength="120" value="${e?.contact}"></label><label>Phone<input name="contactPhone" type="tel" maxlength="40" value="${e?.contactPhone}"></label></div>
+    <label>What to bring <span class="opt">separate with commas</span><input name="bring" maxlength="500" value="${e?.bring}" placeholder="Water bottle, warm clothes"></label>
+    <label>Good to know<textarea name="info" rows="3" maxlength="4000" placeholder="Parking, food, dress code">${e?.info}</textarea></label>
     <label class="check"><input type="checkbox" name="selfSignup" ${!e || e.selfSignup ? 'checked' : ''}><span>Volunteers can choose their own shifts<span class="opt">Approved volunteers take free spots and replace each other. You can still change everything.</span></span></label>`,
     e ? 'Save' : 'Create event', async f => {
       const r = await api(e ? 'PATCH' : 'POST', e ? `/events/${e.id}` : '/events', { ...f, start: fromInput(f.start), end: fromInput(f.end), selfSignup: f.selfSignup === 'on' });
@@ -477,7 +494,9 @@ const redraw = fn => (id, el) => { fn(id, el); render(); return false; };
 
 // Returning false means nothing changed on the server, so there is nothing to reload.
 const ACT = {
-  in: att('in', 'is checked in'), out: att('out', 'is checked out'), noshow: att('noshow', 'is marked as a no-show'), undo: att('undo', 'is back to the previous status'),
+  rate: async (id, el) => { const a = byId(S.ev.assignments, id), n = +el.dataset.n; await api('POST', `/assignments/${id}/rating`, { stars: a.rating === n ? null : n }); },
+  'rate-all': () => { ratePanel(); return false; },
+  confirm: att('confirm', 'worked this shift, recorded'), in: att('in', 'is checked in'), out: att('out', 'is checked out'), noshow: att('noshow', 'is marked as a no-show'), undo: att('undo', 'is back to the previous status'),
   toggle: redraw(id => { S.open.delete(+id) || S.open.add(+id); }),
   'all-alerts': redraw(() => { S.allAlerts = !S.allAlerts; }),
   day: redraw(id => { S.day = +id; }),
@@ -539,13 +558,13 @@ const ACT = {
   },
   'review-pending': () => { S.vf = 'pending'; go('volunteers'); return false; },
   'apply-open': () => api('PATCH', `/events/${S.ev.event.id}`, { applyOpen: !S.ev.event.applyOpen }),
-  'copy-apply': async () => { await copy(`${location.origin}/apply/${S.ev.event.slug}`, 'Application link'); return false; },
+  'copy-apply': async () => { await copy(address(`/apply/${S.ev.event.slug}`), 'Application link'); return false; },
   'reset-access': async id => {
     const p = byId(S.ev.people, id);
     if (!await ask(`Give ${p.name} a new link?`, 'Their current link, QR code and password stop working. Send them the new link afterwards.', 'Make a new link', true)) return false;
     await api('POST', `/people/${id}/reset-access`); toast(`${p.name} has a new personal link`);
   },
-  'copy-pass': async id => { await copy(`${location.origin}/pass/${byId(S.ev.people, id).token}`, 'Personal link'); return false; },
+  'copy-pass': async id => { await copy(address(`/pass/${byId(S.ev.people, id).token}`), 'Personal link'); return false; },
   scan: () => { scan(); return false; },
   'post-history': id => { S.hp = String(id); S.hq = S.hk = ''; go('history'); return false; },
   'more-log': async () => { await loadLog(true); return false; },
@@ -719,11 +738,12 @@ window.addEventListener('popstate', () => { if (S.ev) start(); });
 
 function accountPage(setup) {
   const wantsDesk = ['e', 'checkin'].includes(location.pathname.split('/')[1]);
+  const scanned = /^\/checkin\/([\w-]+)/.exec(location.pathname)?.[1];
   let role = setup || wantsDesk ? 'organizer' : localStorage.getItem('role') || 'volunteer';
   const draw = () => {
     const org = role === 'organizer';
     app.innerHTML = html`<div class="gate">${org ? gateArt('Every post covered.', 'See who is here, who is late and what needs you next.') : gateArt('Glad you are here.', 'Choose your shifts, see the plan and show your code at the door.')}
-      <main class="gate-form"><h1>${setup ? 'Create the first organizer account' : 'Sign in'}</h1>${setup ? html`<p class="lead">You can add more organizers later.</p>` : html`<div class="roles" role="group" aria-label="Who are you?">
+      <main class="gate-form"><h1>${setup ? 'Create the first organizer account' : 'Sign in'}</h1>${setup ? html`<p class="lead">You can add more organizers later.</p>` : html`${scanned ? html`<p class="lead">This is a volunteer's check-in code. Organizers sign in here to check them in.</p><a class="btn" href="/pass/${scanned}">This is my own code, open my page</a>` : ''}<div class="roles" role="group" aria-label="Who are you?">
         <button data-role="volunteer" aria-pressed="${!org}">${face('Iris', 'happy')}<b>Volunteer</b><span>My shifts and calendar</span></button><button data-role="organizer" aria-pressed="${org}">${face('Gia', 'happy')}<b>Organizer</b><span>Plan and run the event</span></button></div>`}
       <form>${setup ? html`<label>Your name<input name="name" required maxlength="120" autocomplete="name"></label>` : ''}<label>Email<input name="email" type="email" required autocomplete="username"></label>
       ${passwordField(setup)}
@@ -745,6 +765,7 @@ async function start() {
   if (a === 'apply') return applyPage(b);
   if (a === 'pass') return passPage(b);
   const me = await api('GET', '/me');
+  setBase(me.base);
   if (!me.user) { S.ev = null; stream?.close(); stream = null; closeForms(); return accountPage(me.needsSetup); }
   S.user = me.user;
   S.events = await api('GET', '/events');

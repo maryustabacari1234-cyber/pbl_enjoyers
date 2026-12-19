@@ -229,3 +229,68 @@ test('volunteers choose shifts, find a replacement and stay within their rights'
   assert.equal((await login('another-test')).code, 401);
   assert.ok(!JSON.stringify(await st()).includes('"pass"'));
 });
+
+test('rewards follow verified attendance, corrections and privacy', async () => {
+  const e3 = (await call('POST', '/api/events', { name: 'Run', start: now - 10 * HOUR, end: now - HOUR })).id;
+  const p3 = (await call('POST', `/api/events/${e3}/posts`, { name: 'Finish' })).id;
+  await call('POST', `/api/posts/${p3}/shifts`, { start: now - 9 * HOUR, end: now - 5 * HOUR, needed: 2 });
+  const st = () => call('GET', `/api/events/${e3}/state`), sh = (await st()).shifts[0].id, A = [];
+  for (const n of ['Rita Vale', 'Sam Moss']) {
+    const pid = (await call('POST', `/api/events/${e3}/people`, { name: n, email: `${n.split(' ')[0].toLowerCase()}@run.test`, phone: '555-0177' })).id;
+    const id = db.insert('INSERT INTO assignments (shift_id, person_id, created) VALUES (?,?,?)', sh, pid, now - 20 * HOUR); // assigned yesterday
+    const t = (await st()).people.find(p => p.id === pid).token;
+    A.push({ pid, id, att: action => call('POST', `/api/assignments/${id}/attendance`, { action }), see: async () => (await call('GET', `/api/public/pass/${t}`, null, true)).progress, do: (path, b) => call('POST', `/api/public/pass/${t}/${path}`, b, true), board: () => call('GET', `/api/public/pass/${t}/ranking`, null, true) });
+  }
+  const [rita, sam] = A;
+  assert.equal((await rita.see()).xp, 0);                           // accepting a shift earns nothing
+  assert.equal((await rita.att('confirm')).code, 200);
+  assert.equal((await rita.att('confirm')).code, 409);              // and it cannot be given twice
+  assert.equal((await rita.see()).xp, 200);                         // shift 50, event 100, first event 50
+  await sam.att('noshow');
+  assert.equal((await sam.see()).xp, 0);
+  await sam.att('confirm');                                         // the no-show was a mistake
+  assert.equal((await sam.see()).xp, 230);
+  assert.equal((await rita.see()).xp, 230);                         // the whole team came: challenge met
+  await sam.att('undo');
+  assert.equal((await rita.see()).xp, 230);                         // Sam is checked in again, only the check-out is gone
+  assert.equal((await sam.see()).xp, 0);
+  await sam.att('out');
+  assert.equal((await sam.see()).xp, 230);
+
+  assert.equal((await rita.do('profile', { showcase: ['hero'] })).code, 400);
+  assert.equal((await rita.do('profile', { showcase: ['first'] })).code, 200);
+  // Stars come from organizers only, for finished shifts only, and decide the places together with the hours.
+  const rate = (who, stars, anon) => call('POST', `/api/assignments/${who.id}/rating`, { stars }, anon);
+  let b = await rita.board();
+  assert.deepEqual(b.event.list.map(x => x.place), [1, 1]);
+  assert.equal((await rate(sam, 5, true)).code, 401);
+  assert.equal((await rate(sam, 6)).code, 400);
+  assert.equal((await rate(sam, 5)).code, 200);
+  b = await rita.board();
+  assert.deepEqual(b.event.list.map(x => [x.name, x.place, x.points, x.rating]), [['Sam M.', 1, 20, 5], ['Rita Vale', 2, 12, null]]);
+  await sam.att('undo');
+  assert.equal((await rate(sam, 4)).code, 409);
+  await sam.att('out');
+  assert.equal((await sam.see()).rating, 5);
+  assert.ok(!/Moss|run\.test|555-0177/.test(JSON.stringify(b)));
+  assert.equal((await sam.do('profile', { ranked: false })).code, 200);
+  b = await rita.board();
+  assert.deepEqual([b.event.list.length, b.event.rest.map(x => x.name), b.event.people], [1, ['Sam M.'], 2]);
+  assert.deepEqual(Object.keys(b.event.rest[0]), ['me', 'name']); // opting out leaves the name only
+  assert.deepEqual((await rita.see()).showcase, ['first']);
+
+  // Deleting the event later takes nothing away.
+  assert.equal((await call('GET', `/api/people/${rita.pid}/progress`, null, true)).code, 401);
+  assert.equal((await call('GET', `/api/people/${rita.pid}/progress`)).xp, 230);
+  await call('DELETE', `/api/events/${e3}`);
+  assert.equal(db.verified('rita@run.test').length, 1);
+});
+
+test('QR codes use the address phones can reach when the app is open on localhost', async () => {
+  const s2 = createApp(db, { publicUrl: 'http://192.0.2.7:3000' });
+  await new Promise(r => s2.listen(0, '127.0.0.1', r));
+  const me = await fetch(`http://127.0.0.1:${s2.address().port}/api/me`).then(r => r.json());
+  assert.equal(me.base, 'http://192.0.2.7:3000');
+  assert.equal((await call('GET', '/api/me')).base, undefined);
+  s2.closeAllConnections(); s2.close();
+});

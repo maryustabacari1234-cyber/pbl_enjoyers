@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node server.js",
     "demo": "node scripts/demo.js",
+    "demo:phone": "node scripts/demo.js --phone",
     "test": "node --test"
   },
   "dependencies": {

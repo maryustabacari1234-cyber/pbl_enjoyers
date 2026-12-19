@@ -1,6 +1,8 @@
 // The single source of truth for staffing status, alerts and scheduling
 // conflicts. Imported by BOTH the server and the browser. All times are epoch ms.
 
+import { verified } from './rewards.js';
+
 export const MIN = 60_000;
 export const HOUR = 60 * MIN;
 export const GRACE = 10 * MIN;        // how late someone may be before we flag it
@@ -85,6 +87,9 @@ export function postStatus(post, state, now) {
 
 export const byUrgency = (a, b) => RANK[b.level] - RANK[a.level];
 
+/** Finished shifts that still need stars from an organizer, oldest first. */
+export const toRate = state => state.assignments.filter(a => !a.rating && a.checkedOutAt && verified(a, state.shifts.find(s => s.id === a.shiftId))).sort((a, b) => a.checkedOutAt - b.checkedOutAt);
+
 /** Alerts are derived, never stored, so each one clears itself once the problem is fixed. */
 export function buildAlerts(state, now) {
   const out = [];
@@ -116,6 +121,8 @@ export function buildAlerts(state, now) {
     const pending = state.people.filter(p => p.status === 'pending').length;
     if (pending) out.push({ key: 'pending', type: 'pending', level: 'none', count: pending, at: Infinity });
   }
+  const unrated = toRate(state).length;
+  if (unrated) out.push({ key: 'rate', type: 'rate', level: 'none', count: unrated, at: Infinity });
   return out.sort((a, b) => byUrgency(a, b) || a.at - b.at);
 }
 

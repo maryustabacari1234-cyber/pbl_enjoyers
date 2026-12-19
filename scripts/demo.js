@@ -3,7 +3,7 @@
 import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { openDb } from '../db.js';
-import { createApp } from '../server.js';
+import { createApp, reachable } from '../server.js';
 import { HOUR, MIN } from '../shared/rules.js';
 
 const file = process.env.DB || new URL('../data/demo.db', import.meta.url).pathname.replace(/^\/(\w:)/, '$1');
@@ -14,8 +14,7 @@ const tok = () => randomBytes(18).toString('base64url');
 if (fresh) db.tx(() => {
   const base = Math.floor(Date.now() / HOUR) * HOUR;
   const now = Date.now(), t = h => base + h * HOUR;
-  const ev = db.insert('INSERT INTO events (name, location, start, end, slug, info) VALUES (?,?,?,?,?,?)', 'Riverside Winter Fair', 'Riverside Park', t(-3), t(9), tok().slice(0, 12),
-    'Questions on the day: ask at the registration desk.\nBring a water bottle and warm clothes.\nVolunteers park behind the south lot.');
+  const ev = db.insert('INSERT INTO events (name, location, start, end, slug) VALUES (?,?,?,?,?)', 'Riverside Winter Fair', 'Riverside Park', t(-3), t(9), tok().slice(0, 12));
   db.log(ev, 'Demo data', 'event', 'created the event Riverside Winter Fair');
   const post = (n, l, notes = '') => db.insert('INSERT INTO posts (event_id, name, location, notes) VALUES (?,?,?,?)', ev, n, l, notes);
   const shift = (p, a, b, n) => db.insert('INSERT INTO shifts (post_id, start, end, needed) VALUES (?,?,?,?)', p, t(a), t(b), n);
@@ -35,5 +34,21 @@ if (fresh) db.tx(() => {
   db.log(ev, 'Demo data', 'schedule', 'prepared 5 posts, 9 shifts and 24 invented volunteers');
 });
 
-const port = Number(process.env.PORT) || 3000;
-createApp(db).listen(port, process.env.HOST || '127.0.0.1', () => console.log(`Demo running at http://localhost:${port}`));
+// Invented past events, so badges, levels and the ranking have something to show. Only verified shifts are added, no extra events.
+if (!db.get("SELECT 1 FROM contributions WHERE event_key LIKE 'demo-%'")) db.tx(() => {
+  const DAY = 24 * HOUR, places = ['Gate', 'Kitchen', 'Info desk', 'Parking', 'Stage'];
+  const who = db.all("SELECT DISTINCT name, email FROM people WHERE status = 'approved' AND email LIKE '%@example.test' ORDER BY name LIMIT 14");
+  if (who.length) [['Spring Run', 200], ['Book Fair', 150], ['Food Drive', 90], ['City Clean-up', 40]].forEach(([event, ago], e) => [0, 1].forEach(d => places.forEach((post, i) => [0, 1].forEach(j => {
+    const start = Math.floor(Date.now() / DAY) * DAY - (ago - d) * DAY + 9 * HOUR, p = who[(i * 2 + j + e * (j + 1) + d) % Math.min(who.length, i % 2 ? 9 : 14)];
+    db.run('INSERT OR IGNORE INTO contributions (key, email, name, event_key, event_name, event_end, shift_key, post, start, ms, on_time, team, at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      `demo-${e}-${d}-${i}-${j}`, p.email, p.name, `demo-${e}`, event, start + (2 - d) * DAY, `demo-${e}-${d}-${i}`, post, start, 5 * HOUR, (i + j + d) % 3 ? 1 : 0, i % 2, start + 5 * HOUR);
+  }))));
+});
+
+// Sample stars and Info page texts, only where nothing was written yet.
+db.run("UPDATE contributions SET rating = 3 + (length(name) + start / 3600000 + length(post)) % 3 WHERE event_key LIKE 'demo-%' AND rating IS NULL");
+db.run(`UPDATE events SET meet = ?, contact = ?, contact_phone = ?, bring = ?, info = ? WHERE name = 'Riverside Winter Fair' AND meet = '' AND contact = '' AND contact_phone = '' AND bring = '' AND info = ''`,
+  'Registration desk at the main gate', 'Olga, volunteer lead', '555-0100', 'Water bottle, Warm clothes, Comfortable shoes', 'Volunteers park behind the south lot.\nThere is hot food for volunteers in the food tent.');
+
+const port = Number(process.env.PORT) || 3000, host = process.argv.includes('--phone') ? '0.0.0.0' : process.env.HOST || '127.0.0.1', publicUrl = reachable(host, port);
+createApp(db, { publicUrl }).listen(port, host, () => console.log(`Demo running at http://localhost:${port}${publicUrl ? `\nOn phones in the same network: ${publicUrl}` : ''}`));
