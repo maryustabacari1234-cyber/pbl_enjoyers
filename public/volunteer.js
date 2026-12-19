@@ -56,19 +56,20 @@ const passes = () => { try { return JSON.parse(localStorage.getItem('passes')) |
 export const remember = (...tokens) => localStorage.setItem('passes', JSON.stringify([...new Set([...tokens, ...passes()])].slice(0, 10)));
 /** What a scan answered when it did not check someone in. */
 const SAID = {
+  elsewhere: r => [`Your post is ${r.post}`, `${r.location ? `You find it at ${r.location}. ` : ''}Scan the code there.`],
   early: r => ['A little early', `${r.post} starts at ${clock(r.start)}. Scan again from ${clock(r.start - EARLY)}.`],
   replaced: r => ['Your spot was filled', `Someone else is at ${r.post} now. Ask an organizer where you can help.`],
   off: r => ['Please talk to an organizer', `You were taken off ${r.post}. They can put you back.`],
   none: () => ['No shift for you right now', 'Choose one in the calendar, or ask an organizer.'],
 };
 /** Opened by the phone's own camera app: checks in whoever uses this phone. `signIn` is asked when nobody is known here yet. */
-export async function herePage(code, signIn, only = passes()) {
+export async function herePage(code, post, signIn, only = passes()) {
   let r;
-  try { r = await api('POST', '/public/here', { code, passes: only }); } catch (x) { return problem(x.message); }
+  try { r = await api('POST', '/public/here', { code, post, passes: only }); } catch (x) { return problem(x.message); }
   if (r.kind === 'who') return signIn(r.event);
   if (r.kind === 'choose') {
     app.innerHTML = html`${top_('Who is checking in?', r.event)}<main class="narrow choose">${r.people.map(x => html`<button class="big" data-pass="${x.token}">${face(x.name, 'happy')}${x.name}</button>`)}</main>`;
-    app.querySelectorAll('[data-pass]').forEach(b => { b.onclick = () => herePage(code, signIn, [b.dataset.pass]); });
+    app.querySelectorAll('[data-pass]').forEach(b => { b.onclick = () => herePage(code, post, signIn, [b.dataset.pass]); });
     return;
   }
   history.replaceState(null, '', `/pass/${r.pass}#checkin`); // reloading does not scan again
@@ -175,7 +176,7 @@ export async function passPage(token, said = null) {
       const now = Date.now(), here = p.shifts.find(x => x.in && !x.out && x.end > now), next = p.shifts.find(x => !x.in && !x.out && x.end > now), opens = next && next.start - EARLY, open = next && now >= opens;
       const card = (tone, title, text) => html`<div class="scanned ${tone}" role="status"><span class="av ${tone === 'green' ? 'here' : ''}">${face(p.name, tone === 'green' ? 'happy' : 'ok')}</span><div><p><b>${title}</b></p><p>${text}</p></div></div>`;
       if (here) return html`<div class="desk-in"><section class="scanner">${scene('sway', mates())}<h1>You're here, ${p.name.split(/\s+/)[0]}</h1>${card('green', here.post, html`${here.location ? `${here.location}, until` : 'Until'} ${clock(here.end)}`)}<p class="hint">Just leave when your shift ends. You are checked out by itself.</p></section></div>`;
-      return html`<div class="desk-in"><section class="scanner">${scene(open ? 'arrive' : 'peek', [p.name, ...mates()])}<h1>Check in</h1>${said && SAID[said.kind] && !(open && said.kind === 'early') ? card('yellow', ...SAID[said.kind](said)) : html`<p class="lead">${open ? 'Scan the code at the entrance when you arrive.' : next ? `Check-in opens ${sameDay(opens, now) ? '' : `${day(opens)} `}at ${clock(opens)}.` : 'You have no shift coming up.'}</p>`}
+      return html`<div class="desk-in"><section class="scanner">${scene(open ? 'arrive' : 'peek', [p.name, ...mates()])}<h1>Check in</h1>${said && SAID[said.kind] && !(open && said.kind === 'early') ? card('yellow', ...SAID[said.kind](said)) : html`<p class="lead">${open ? next.location ? `Go to ${next.post}, ${next.location}, and scan the code there.` : `Go to ${next.post} and scan the code there.` : next ? `Check-in opens ${sameDay(opens, now) ? '' : `${day(opens)} `}at ${clock(opens)}.` : 'You have no shift coming up.'}</p>`}
         <button class="${open ? 'primary ' : ''}big" data-do="scan">${icon('scan-line', 22)}Scan the code</button>${next ? html`<p class="hint">${next.post}, ${when(next.start, next.end)}</p>` : ''}</section></div>`;
     },
     info() {
@@ -196,7 +197,7 @@ export async function passPage(token, said = null) {
       const everyone = [...new Set(p.calendar.flatMap(s => s.team.map(m => m.name)))];
       return html`<section class="hero play ev-head"><div class="say">${thing(now < e.start ? 'calendar' : now < e.end ? 'tent' : 'moon', 96)}<div><p class="when">${state}</p><h1>${e.name}</h1><ul><li>${icon('clock', 18)}${when(e.start, e.end)}</li>${e.location && html`<li>${icon('map-pin', 18)}${e.location}</li>`}</ul>${map}</div></div>${scene(now < e.end ? 'sway' : 'doze', everyone)}</section>
         ${facts.length ? html`<div class="facts">${facts}</div>` : ''}
-        <section><h2>On the day</h2><ol class="steps panel">${[['scanner', 'Arrive', 'Scan the code at the entrance'], ['pin', 'Work', 'Go to your post and meet the team'], ['cup', 'Leave', 'Just go. Your hours are counted']].map(([i, t, x]) => html`<li>${thing(i, 52)}<span><b>${t}</b><span class="hint">${x}</span></span></li>`)}</ol></section>
+        <section><h2>On the day</h2><ol class="steps panel">${[['pin', 'Arrive', 'Go to your post'], ['scanner', 'Check in', 'Scan the code there'], ['cup', 'Leave', 'Just go. Your hours are counted']].map(([i, t, x]) => html`<li>${thing(i, 52)}<span><b>${t}</b><span class="hint">${x}</span></span></li>`)}</ol></section>
         ${p.posts.length ? html`<section><h2>Posts and people</h2><div class="booths">${p.posts.map((x, i) => { const t = at(x.id), crew = team(x.id); return booth({ colour: i, team: crew, cls: mine.has(x.id) ? 'mine' : '', attrs: html`data-do="place" data-id="${x.id}" aria-label="${x.name}. ${crew.length} on the team. Open details"`,
           head: html`<span class="sign"><b>${x.name}</b>${x.location && html`<small>${x.location}</small>`}</span>`, foot: html`<span class="sign end">${mine.has(x.id) ? html`<span class="yours">Your post</span>` : ''}${t ? html`<small>${sameDay(t[0], t[1] - 1) || t[1] - t[0] < 864e5 ? span(...t) : `${day(t[0])} to ${day(t[1])}`}</small>` : ''}</span>` }); })}</div></section>` : ''}`;
     },
@@ -275,8 +276,8 @@ export async function passPage(token, said = null) {
   }
   const DO = {
     bye: () => localStorage.removeItem('passes'), // signed out: this phone no longer knows anyone
-    scan: () => { scanCode(async code => {
-      const r = await api('POST', '/public/here', { code, passes: [token] });
+    scan: () => { scanCode(async (code, post) => {
+      const r = await api('POST', '/public/here', { code, post, passes: [token] });
       if (r.kind === 'who') throw new Error(`This code is for ${r.event}, not for ${p.event.name}.`);
       said = r;
       navigator.vibrate?.(SAID[r.kind] ? [60, 60, 60] : 80);

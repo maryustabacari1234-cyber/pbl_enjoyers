@@ -55,7 +55,7 @@ The server enforces this: volunteers never get an organizer session, and every v
 
 | When | What happens |
 | --- | --- |
-| A volunteer arrives | They scan the event's check-in code themselves, with Check in on their page or with the phone's own camera. That one scan finds their shift and checks them in. Check-in opens one hour before a shift. Organizers show or print the code from the dashboard (Check-in code). |
+| A volunteer arrives | They scan the code at their post themselves, with Check in on their page or with the phone's own camera. That one scan finds their shift and checks them in. At the wrong post it tells them where to go. Check-in opens one hour before a shift. Organizers find each code by opening the post on the dashboard, to show or print. |
 | They do not arrive | Ten minutes after the start they are marked late on the dashboard, with a Replace button and their phone number. |
 | They leave early | Schedule, open the shift, Remove. The spot opens again. If they come back, an organizer presses Put back. Scanning the code again does not overrule an organizer. |
 | The shift ends | Everyone still there is checked out at the scheduled end and their hours are recorded. If their next shift starts within 15 minutes, they are checked in there without a second scan. Whoever never checked in is shown as "Did not check in". |
@@ -63,7 +63,7 @@ The server enforces this: volunteers never get an organizer session, and every v
 
 A phone without battery: open the post on the dashboard (or the shift in the Schedule), the three dots next to the name, Check in by hand.
 
-**About the check-in code.** There is one code per event. It says where someone is, and the personal link remembered on their phone says who they are. On a new phone they sign in once. Volunteers only get the code by scanning it, but it can be photographed: if someone checks in without being there, press Remove next to their name, and New code makes every earlier print or photo useless.
+**About the check-in codes.** Every post has its own. It says where someone is, and the personal link remembered on their phone says who they are. On a new phone they sign in once. Volunteers only get a code by scanning it, but it can be photographed: if someone checks in without being there, press Remove next to their name, and New codes makes every earlier print or photo useless, for all posts.
 
 The dashboard fits about one screen: the posts, and next to them one list at a time, Now or Next (on a phone and a tablet the posts are the third tab). **Now** lists what needs attention now, and the post cards show who is here. **Next** shows what is planned and where people are missing. A shift that is short is never an alarm: it says Waiting, then Filling up from the first check-in, then Running. Red is kept for people asking for help: an urgent alert during a shift, or a reported problem marked "Needs help now".
 

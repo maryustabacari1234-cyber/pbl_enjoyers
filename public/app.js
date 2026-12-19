@@ -117,7 +117,7 @@ function hero(now, live, ahead, problems) {
   const running = live.flatMap(r => r.rows).filter(x => x.phase === 'live'), here = running.reduce((n, x) => n + x.present, 0), due = running.reduce((n, x) => n + x.needed, 0);
   // The people who are here play on: a ball while shifts run, a nap while nothing does, and they stop when someone needs help.
   const crew = [...new Set(S.ev.assignments.filter(a => isPresent(a) && phase(byId(S.ev.shifts, a.shiftId), now) === 'live').map(a => byId(S.ev.people, a.personId).name))];
-  return html`<section class="hero play">${over ? '' : html`<button class="show-code" data-act="door">${icon('qr-code', 18)}<span>Check-in<span class="wide-only"> code</span></span></button>`}<div class="say"><div><p class="when">${over ? 'This event has ended' : now < event.start ? when(event.start, event.end) : `Event ends at ${clock(event.end)}`}</p><h1>${head}</h1></div>
+  return html`<section class="hero play"><div class="say"><div><p class="when">${over ? 'This event has ended' : now < event.start ? when(event.start, event.end) : `Event ends at ${clock(event.end)}`}</p><h1>${head}</h1></div>
     <div class="pair">${due ? html`<div><span>Now</span><b>${here} of ${due} here</b><div class="meter" aria-hidden="true"><i style="width:${Math.min(100, (here / due) * 100)}%"></i></div></div>` : ''}
       ${next ? html`<div><span>Next, ${next.shift.start - now < 18 * HOUR ? clock(next.shift.start) : day(next.shift.start)}</span><b>${short ? `${plural(short, 'person', 'people')} missing` : 'Ready'}</b><small class="${short ? 'warn' : 'ok-text'}">${icon(SIGN[short ? 'yellow' : 'green'], 15)}${short ? 'Time to plan' : 'Everyone is assigned'}</small></div>` : ''}</div></div>${scene({ red: 'wait', yellow: 'ball', green: 'ball', none: over ? 'sway' : 'doze' }[tone], crew)}</section>`;
 }
@@ -195,7 +195,7 @@ function postCard(r) {
       ${focus ? html`<span class="slot">${icon('clock', 14)}${live ? `Now, ${span(focus.shift.start, focus.shift.end)}` : `Next, ${focus.shift.start - now < 18 * HOUR ? span(focus.shift.start, focus.shift.end) : when(focus.shift.start, focus.shift.end)}`}</span>` : ''}
       <span class="chev">${icon('chevron-down')}</span>
     </button>
-    ${open ? html`<div class="body">${post.notes && html`<p class="note">${post.notes}</p>`}
+    ${open ? html`<div class="body">${now < S.ev.event.end ? postCode(post) : ''}${post.notes && html`<p class="note">${post.notes}</p>`}
       <div class="shifts">${r.rows.map(x => html`<section class="shift ${x.level}"><header><button class="link" data-act="shift" data-id="${x.shift.id}">${when(x.shift.start, x.shift.end)}</button>
         <span class="state">${x.phase === 'ended' ? 'Ended' : x.reason}</span>${x.open ? html`<button class="sm primary" data-act="shift" data-id="${x.shift.id}">Fill ${plural(x.open, 'spot')}</button>` : ''}</header>
         ${x.phase === 'ended' && now - x.shift.end > HOUR ? '' : roster(x.shift)}</section>`)}</div>
@@ -283,17 +283,20 @@ function volunteers() {
 
 // ---- the check-in code: volunteers scan it themselves, so organizers only have to put it on display ----
 const isLocal = url => /^https?:\/\/(localhost|127\.|\[::1\])/.test(url);
-function doorPanel() {
+const codePath = post => (S.ev.event.door ? `/here/${S.ev.event.door}/${post.id}` : '');
+/** The codes need a secret. Events from before self check-in get theirs when a code is first looked at. */
+const needDoor = () => { if (!S.ev.event.door) api('POST', `/events/${S.ev.event.id}/door`).then(refresh).catch(x => toast(x.message, true)); };
+const qr = post => html`<div class="qr" data-qr="${codePath(post)}" role="img" aria-label="Check-in code for ${post.name}"></div>`;
+const postCode = post => html`<section class="post-code">${qr(post)}<div><h3>Check-in code</h3><p class="hint">Volunteers scan it when they arrive at ${post.name}.</p><div class="row"><button class="primary" data-act="poster" data-id="${post.id}">${icon('printer', 18)}Show or print</button></div></div></section>`;
+function posterPanel(id) {
   openPanel(() => {
-    const now = Date.now(), { event, shifts, assignments, people } = S.ev, path = event.door && `/here/${event.door}`;
-    const on = shifts.filter(s => phase(s, now) === 'live'), here = assignments.filter(a => isPresent(a)).sort((x, y) => y.checkedInAt - x.checkedInAt), due = on.reduce((n, s) => n + s.needed, 0);
-    return html`${closeBtn}<div class="poster"><p class="brand">${mark()}<span>${event.name}</span></p><h2>Scan to check in</h2><div class="qr" data-qr="${path}" role="img" aria-label="Check-in code"></div><p class="lead">Point your phone's camera at the code.</p></div>
-      <div class="arrived">${here.length ? html`<div class="faces" aria-hidden="true">${here.slice(0, 6).map(a => avatar(byId(people, a.personId).name, 'here'))}</div>` : ''}<b>${due ? `${here.length} of ${due} here` : `${here.length} here`}</b></div>
+    const post = byId(S.ev.posts, id);
+    if (!post) return html`${closeBtn}<p>This post was deleted.</p>`;
+    return html`${closeBtn}<div class="poster"><p class="brand">${mark()}<span>${S.ev.event.name}</span></p><h2>${post.name}</h2>${qr(post)}<p class="lead">Scan to check in</p></div>
       ${isLocal(address('/')) ? html`<p class="note">Phones cannot open this code, because the app runs only on this computer. Open the app at its public address first.</p>` : ''}
-      <footer class="row"><button class="primary" data-act="print">${icon('printer', 18)}Print</button><button data-act="new-door">${icon('repeat-2', 18)}New code</button></footer>`;
+      <footer class="row"><button class="primary" data-act="print">${icon('printer', 18)}Print</button><button data-act="new-door">${icon('repeat-2', 18)}New codes</button></footer>`;
   }, 'door');
   paintQr();
-  if (!S.ev.event.door) api('POST', `/events/${S.ev.event.id}/door`).then(refresh).catch(x => toast(x.message, true));
 }
 
 // ---- history ----
@@ -352,7 +355,7 @@ function shiftPanel(id, replacing = null) {
 }
 function personPanel(id) {
   let g = null;
-  if (byId(S.ev.people, id).status === 'approved') api('GET', `/people/${id}/progress`).then(x => { g = x; render(); paintQr(); }).catch(() => {});
+  if (byId(S.ev.people, id).status === 'approved') api('GET', `/people/${id}/progress`).then(x => { g = x; render(); }).catch(() => {});
   openPanel(() => {
     const p = byId(S.ev.people, id), [lvl, label] = STATUS[p.status];
     const mine = S.ev.assignments.filter(a => a.personId === p.id).map(a => ({ a, s: byId(S.ev.shifts, a.shiftId) })).sort((x, y) => x.s.start - y.s.start);
@@ -364,11 +367,9 @@ function personPanel(id) {
       ${p.status === 'approved' ? html`<details id="p-pass"><summary>Personal link</summary><button data-act="copy-pass" data-id="${p.id}">${icon('copy', 18)}Copy personal link</button><button class="quiet" data-act="reset-access" data-id="${p.id}">New link</button><p class="hint">The link opens ${p.name}'s own volunteer page. ${p.hasLogin ? 'They can also sign in with their email and password.' : 'They can set a password there to sign in without the link.'}</p></details>` : ''}</div>
       <footer class="row"><button data-act="edit-person" data-id="${p.id}">Edit</button>${p.status !== 'approved' ? html`<button class="primary" data-act="approve" data-id="${p.id}">Approve</button>` : ''}${p.status !== 'declined' ? html`<button class="danger" data-act="decline" data-id="${p.id}">Decline</button>` : ''}</footer>`;
   });
-  paintQr();
 }
 function paintQr() {
-  const el = panel && $('[data-qr]', panel.el);
-  if (el?.dataset.qr && !el.firstChild) drawQr(el, address(el.dataset.qr)).catch(e => toast(e.message, true));
+  for (const el of document.querySelectorAll('[data-qr]')) if (el.dataset.qr && !el.firstChild) drawQr(el, address(el.dataset.qr)).catch(e => toast(e.message, true));
 }
 
 // ---- forms ----
@@ -544,7 +545,7 @@ const ACT = {
     await api('POST', `/incidents/${id}`, { action: 'solve', note }); toast('Marked as solved');
   },
   confirm: att('confirm', 'worked this shift, recorded'), in: att('in', 'is checked in'), out: att('out', 'is off this shift, the spot is open'), noshow: att('noshow', 'is off this shift'), undo: att('undo', 'is back on this shift'),
-  toggle: redraw(id => { S.open.delete(+id) || S.open.add(+id); }),
+  toggle: redraw(id => { if (!S.open.delete(+id)) { S.open.add(+id); needDoor(); } }),
   day: redraw(id => { S.day = +id; }),
   only: redraw(id => { S.only = id === '1'; }),
   bench: redraw(() => { S.bench = !S.bench; S.picked = null; S.pq = ''; }),
@@ -611,10 +612,10 @@ const ACT = {
     await api('POST', `/people/${id}/reset-access`); toast(`${p.name} has a new personal link`);
   },
   'copy-pass': async id => { await copy(address(`/pass/${byId(S.ev.people, id).token}`), 'Personal link'); return false; },
-  door: () => { doorPanel(); return false; },
+  poster: id => { posterPanel(+id); return false; },
   print: () => { window.print(); return false; },
   'new-door': async () => {
-    if (!await ask('Make a new check-in code?', 'The old one stops working, also on paper and in photos. Print or show the new one.', 'New code')) return false;
+    if (!await ask('Make new check-in codes?', 'The old codes of all posts stop working, also on paper and in photos. Print the new ones for every post.', 'New codes')) return false;
     await api('POST', `/events/${S.ev.event.id}/door`, { renew: true });
   },
   'post-history': id => { S.hp = String(id); S.hq = S.hk = ''; go('history'); return false; },
@@ -734,7 +735,8 @@ function render() {
   if (!S.ev || dragging) return;
   document.title = `${VIEWS[S.view]}, ${S.ev.event.name}`;
   put(app, shell());
-  if (panel) { put(panel.el, panel.fn()); paintQr(); }
+  if (panel) put(panel.el, panel.fn());
+  paintQr();
 }
 function go(view) {
   S.view = VIEWS[view] ? view : 'dashboard';
@@ -864,7 +866,7 @@ async function start() {
   const [, a, b, c] = location.pathname.split('/');
   if (a === 'apply') return applyPage(b);
   if (a === 'pass') return passPage(b);
-  if (a === 'here') { let tried = false; const go = () => herePage(b, event => { if (tried) toast(`You are not on the list of ${event}.`, true); tried = true; accountPage(false, { event, then: go }); }); return go(); }
+  if (a === 'here') { let tried = false; const go = () => herePage(b, c, event => { if (tried) toast(`You are not on the list of ${event}.`, true); tried = true; accountPage(false, { event, then: go }); }); return go(); }
   const me = await api('GET', '/me');
   setBase(me.base);
   if (!me.user) { S.ev = null; stream?.close(); stream = null; closeForms(); return accountPage(me.needsSetup); }

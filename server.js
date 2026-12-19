@@ -320,12 +320,12 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     }
     return { changed: id };
   });
-  // The code on display. Made when it is first shown for older events; `renew` makes every earlier print or photo useless.
+  // The secret in the codes at the posts. Made when a code is first shown for older events; `renew` makes every earlier print or photo useless.
   route('POST', '/api/events/:id/door', c => {
     const { event } = stateOf(c.p.id);
     if (event.door && !c.body.renew) return {};
     db.run('UPDATE events SET door = ? WHERE id = ?', token(), event.id);
-    if (event.door) db.log(event.id, c.user.name, 'event', 'made a new check-in code');
+    if (event.door) db.log(event.id, c.user.name, 'event', 'made new check-in codes');
     return { changed: event.id };
   });
   route('DELETE', '/api/events/:id', c => {
@@ -712,11 +712,11 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     return out;
   }, true);
   /**
-   * Self check-in. The code on display says where they are, the personal links known to their phone say who they are,
+   * Self check-in. The code at each post (the event's secret and the post) says where they are, the personal links known to their phone say who they are,
    * and the schedule says which shift it is. With several people on one phone, they choose.
    */
   route('POST', '/api/public/here', c => {
-    const code = String(c.body.code ?? ''), e = code && db.get('SELECT id, name FROM events WHERE door = ?', code);
+    const code = String(c.body.code ?? ''), e = code && db.get('SELECT e.id, e.name, p.id AS postId FROM events e JOIN posts p ON p.event_id = e.id WHERE e.door = ? AND p.id = ?', code, Number(c.body.post) || 0);
     need(e, 'This check-in code is not valid any more. Scan the one on display.', 404);
     const passes = (Array.isArray(c.body.passes) ? c.body.passes : []).slice(0, 10).map(String);
     const mine = passes.map(t => db.get('SELECT id, name, token FROM people WHERE token = ? AND event_id = ?', t, e.id)).filter(Boolean);
@@ -724,7 +724,8 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     const st = stateOf(e.id), person = pick(st.people, mine[0].id), { kind, a, shift } = deskCheck(st, person, Date.now()), post = shift && pick(st.posts, shift.postId);
     const out = { kind, pass: person.token, ...(shift ? { post: post.name, location: post.location, start: shift.start, end: shift.end } : {}) };
     if (kind !== 'in' && kind !== 'back') return out;
-    checkIn(person.name, { st, a, shift, post, person }, ' with the check-in code');
+    if (post.id !== e.postId) return { ...out, kind: 'elsewhere' };
+    checkIn(person.name, { st, a, shift, post, person }, ' with the code at the post');
     return { ...out, changed: e.id };
   }, true);
   /** The volunteer's own assignment, as long as it can still be changed. */

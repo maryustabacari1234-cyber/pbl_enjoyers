@@ -3,11 +3,11 @@ import { $, html, openDialog, loadScanner } from './lib.js';
 import { icon } from './icons.js';
 import { scene } from './art.js';
 
-const CODE = /\/here\/([\w-]{20,})\/?$/;
-/** Opens the camera. `onCode` gets the check-in code; once it has gone through, the scanner closes. A refusal is shown and the camera stays on. */
+const CODE = /\/here\/([\w-]{20,})\/(\d+)\/?$/;
+/** Opens the camera. `onCode` gets the secret and the post from the check-in code; once it has gone through, the scanner closes. A refusal is shown and the camera stays on. */
 export async function scanCode(onCode) {
   let cam, stop = false, last = '', busy = false;
-  const d = openDialog(html`<button class="x" data-x aria-label="Close">${icon('x')}</button><h2>Scan the check-in code</h2><div class="cam"><video playsinline muted></video><i aria-hidden="true"></i></div><p class="hint">Point your phone at the code at the entrance.</p><p class="error" role="alert"></p>`,
+  const d = openDialog(html`<button class="x" data-x aria-label="Close">${icon('x')}</button><h2>Scan the check-in code</h2><div class="cam"><video playsinline muted></video><i aria-hidden="true"></i></div><p class="hint">Point your phone at the code at your post.</p><p class="error" role="alert"></p>`,
     { onClose: () => { stop = true; cam?.getTracks().forEach(t => t.stop()); }, cls: 'small' });
   const err = $('.error', d), v = $('video', d);
   const noCam = () => { if (!stop) { $('.cam', d).outerHTML = scene('peek'); $('.hint', d).textContent = "The camera can't be used here. Open your phone's own camera app, point it at the code and tap the link. It does the same."; } };
@@ -31,9 +31,9 @@ export async function scanCode(onCode) {
       if (r?.data && r.data !== last) { // the same code is not read twice in a row
         last = r.data; busy = true; err.textContent = '';
         try {
-          const code = CODE.exec(r.data.trim())?.[1];
+          const [, code, post] = CODE.exec(r.data.trim()) || [];
           if (!code) throw new Error('That is not a check-in code.');
-          await onCode(code);
+          await onCode(code, post);
           d.close();
         } catch (e) { err.textContent = e.message; setTimeout(() => { last = ''; }, 2500); }
         busy = false;

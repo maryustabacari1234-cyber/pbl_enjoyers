@@ -243,12 +243,15 @@ export const address = path => (base || location.origin) + path;
 // ---- QR ----
 let qrLoad;
 const script = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('Could not load the QR tools')); document.head.append(s); });
+const qrDone = new Map(); // drawn once, so a redraw of the page does not make a code flicker
 export async function drawQr(el, text) {
+  if (qrDone.has(text)) { el.innerHTML = qrDone.get(text); return; }
   await (qrLoad ||= script('/vendor/qrcode.js'));
   const q = window.qrcode(0, 'M');
   q.addData(text);
   q.make();
-  el.innerHTML = q.createSvgTag({ cellSize: 4, margin: 16, scalable: true });
+  qrDone.set(text, q.createSvgTag({ cellSize: 4, margin: 16, scalable: true }));
+  el.innerHTML = qrDone.get(text);
 }
 let jsqrLoad;
 export const loadScanner = () => (jsqrLoad ||= script('/vendor/jsqr.js'));

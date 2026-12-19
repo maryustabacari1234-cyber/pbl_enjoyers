@@ -388,7 +388,8 @@ test('volunteers check themselves in, the end of the shift checks them out, and 
   const [live, after] = (await st()).shifts.map(s => s.id);
   const who = async (name, status = 'approved') => { const id = (await call('POST', `/api/events/${e6}/people`, { name, email: `${name.toLowerCase()}@parade.test` })).id; if (status !== 'approved') await call('POST', `/api/events/${e6}/review`, { ids: [id], status }); return (await st()).people.find(p => p.id === id); };
   const door = async () => (await st()).event.door, code = await door();
-  const here = (code, ...passes) => call('POST', '/api/public/here', { code, passes }, true), scan = p => here(code, p.token), put = (s, p) => call('POST', `/api/shifts/${s}/assign`, { personId: p.id }), of = async (p, s) => (await st()).assignments.find(a => a.personId === p.id && a.shiftId === s);
+  let at = (await st()).posts[0].id; // whose code is scanned
+  const here = (code, ...passes) => call('POST', '/api/public/here', { code, post: at, passes }, true), scan = p => here(code, p.token), put = (s, p) => call('POST', `/api/shifts/${s}/assign`, { personId: p.id }), of = async (p, s) => (await st()).assignments.find(a => a.personId === p.id && a.shiftId === s);
   const [ann, bob, cat, dee] = [await who('Ann'), await who('Bob'), await who('Cat'), await who('Dee', 'declined')];
   await put(live, ann); await put(live, bob); await put(after, ann);
   assert.equal((await here('', ann.token)).code, 404);
@@ -397,6 +398,15 @@ test('volunteers check themselves in, the end of the shift checks them out, and 
   assert.ok(!JSON.stringify(await call('GET', `/api/public/pass/${ann.token}`, null, true)).includes(code), 'volunteers only get the code by scanning it');
   assert.deepEqual([(await scan(ann)).kind, (await scan(ann)).kind, (await scan(cat)).kind, (await scan(dee)).kind], ['in', 'here', 'none', 'refused']);
   assert.ok((await of(ann, live)).checkedInAt);
+  // The code of another post does not check anyone in, it sends them to their own.
+  await mk('Stage');
+  const arch = at;
+  at = (await st()).posts.find(p => p.name === 'Stage').id;
+  const lost = await scan(bob);
+  assert.deepEqual([lost.kind, lost.post, (await of(bob, live)).checkedInAt], ['elsewhere', 'Arch', null]);
+  at = 0;
+  assert.equal((await scan(bob)).code, 404);
+  at = arch;
   // Bob was marked as missing and came after all. Once an organizer takes him off, only they can put him back.
   const bobId = (await of(bob, live)).id, att = action => call('POST', `/api/assignments/${bobId}/attendance`, { action });
   assert.equal((await att('noshow')).code, 200);

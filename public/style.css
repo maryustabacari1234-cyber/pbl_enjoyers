@@ -468,12 +468,12 @@ button .n { font-size: .85rem; padding: 1px 8px; border-radius: 8px; background:
 @media (min-width: 900px) and (max-width: 1180px) { .play .scene:not(.juggle) { --g: 3; --u: 48px; } .play .scene:not(.juggle) .act:nth-child(n+5) { display: none; } .ball .act:nth-child(4) > span { animation: none !important; } }
 @media (max-width: 600px) { .dash .spots { gap: 6px; } .dash .spots > * { width: 38px; height: 38px; } .hero .scene:not(.juggle, .peek) { height: 92px; } .play .say { padding-bottom: 0; } }
 
-/* the check-in code: a button on the dashboard, a poster to show or print */
-.hero.play { position: relative; } .show-code, .show-code:hover { position: absolute; z-index: 2; top: 16px; right: 18px; background: #ffffff26; border-color: #ffffff59; color: #fff; min-height: 40px; padding: 6px 14px; } .show-code:hover { background: #ffffff40; }
+/* the check-in code of a post: in its open card, and as a poster to show or print */
+.post-code { display: flex; align-items: center; gap: 20px; } .post-code .qr { flex: none; width: 148px; aspect-ratio: 1; margin: 0; border: 1px solid var(--line); } .post-code h3 { margin: 0 0 2px; } .post-code .row { margin-top: 12px; }
 dialog.door { width: min(520px, calc(100vw - 24px)); text-align: center; } .poster { display: grid; justify-items: center; gap: 6px; } .poster .brand { justify-content: center; padding: 0 44px; } .poster h2 { font-size: clamp(1.7rem, 6vw, 2.2rem); padding: 0; margin: 4px 0; } .poster .qr { width: min(340px, 100%, 46dvh); aspect-ratio: 1; margin: 4px 0; }
-.arrived { display: flex; justify-content: center; align-items: center; gap: 14px; min-height: 44px; margin-top: 10px; } .arrived .faces { display: flex; gap: 6px; } dialog.door footer { margin-top: 14px; justify-content: center; } dialog.door .note { text-align: left; }
+dialog.door footer { margin-top: 14px; justify-content: center; } dialog.door .note { text-align: left; }
 .choose { display: grid; gap: 12px; } .choose button { justify-content: flex-start; gap: 14px; } .choose .mug { width: 44px; height: 44px; }
-.scanner .scene.peek { overflow: hidden; } @media (max-width: 760px) { .show-code, .show-code:hover { top: 10px; right: 10px; padding: 6px 12px; } .hero.play:has(.show-code) .when { padding-right: 112px; min-height: 24px; } .scanner .scene:not(.arrive) { --m: 6px; --u: calc((100vw - 90px) / 4); margin-bottom: 6px; } }
+.scanner .scene.peek { overflow: hidden; } @media (max-width: 760px) { .post-code { gap: 14px; } .post-code .qr { width: 124px; } .scanner .scene:not(.arrive) { --m: 6px; --u: calc((100vw - 90px) / 4); margin-bottom: 6px; } }
 @media print { body:has(dialog.door) > :not(dialog.door) { display: none !important; } dialog.door::backdrop { display: none; } dialog.door { position: static; width: 100%; max-width: none; max-height: none; box-shadow: none; background: #fff; color: #000; animation: none; } dialog.door > :not(.poster) { display: none; } .poster .qr { width: 150mm; } .poster h2 { font-size: 38pt; } .poster .lead, .poster .brand { font-size: 18pt; color: #000; } }
 
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after, ::backdrop { animation: none !important; transition: none !important; } }

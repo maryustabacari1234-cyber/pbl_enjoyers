@@ -68,7 +68,7 @@ A day calendar: time runs down, one column per post in the post's colour, a line
 
 ## Phones
 
-- Bottom bar. Volunteers have a raised Check in button in the middle. Organizers have four plain places: they do not check anyone in, they show the code (`.show-code` in the blue header, a poster to show or print).
+- Bottom bar. Volunteers have a raised Check in button in the middle. Organizers have four plain places: they do not check anyone in, every open post shows its own code (`.post-code`), with a poster to show or print.
 - Every panel and form is a sheet from the bottom; actions fill the width.
 - The people list is hidden: tapping a block offers the same choice with one thumb.
 
