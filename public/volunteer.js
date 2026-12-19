@@ -1,9 +1,9 @@
 // The two pages volunteers see. No account needed.
-import { $, html, api, when, toInput, fromInput, onSubmit, ask, toast, drawQr, copy, mark } from './lib.js';
+import { $, html, api, when, toInput, fromInput, onSubmit, ask, toast, drawQr, copy, mark, face } from './lib.js';
 import { icon } from './icons.js';
 
 const app = $('#app');
-const top_ = (title, text) => html`<header class="band"><div><p class="brand">${mark()}<span>Volunteer desk</span></p><h1>${title}</h1>${text ? html`<p>${text}</p>` : ''}</div></header>`;
+const top_ = (title, text) => html`<header class="band"><div><p class="brand">${mark()}<span>Volunteer desk</span></p><h1>${title}</h1>${text ? html`<p>${text}</p>` : ''}</div><p class="wave" aria-hidden="true">${face('Ana', 'happy')}${face('Iris')}${face('Hugo', 'happy')}</p></header>`;
 const where = e => html`${icon('clock', 18)}${when(e.start, e.end)}${e.location && html`<br>${icon('map-pin', 18)}${e.location}`}`;
 const problem = msg => { app.innerHTML = html`${top_('This page is not available')}<main class="narrow"><p class="panel">${msg}</p></main>`; };
 
@@ -40,9 +40,9 @@ export async function passPage(token) {
     p = await api('GET', `/public/pass/${token}`);
     const next = p.shifts.filter(s => s.end > Date.now() && !s.out);
     app.innerHTML = html`${p.status === 'approved' ? '' : top_(p.event.name, where(p.event))}<main class="narrow ${p.status === 'approved' ? 'has-pass' : ''}">
-      ${p.status === 'pending' ? html`<div class="panel notice"><span class="disc">${icon('check', 28)}</span><h2>Application received</h2><p>The organizers will review it. Save this page: your shifts and your check-in code will appear here.</p></div>` : ''}
+      ${p.status === 'pending' ? html`<div class="panel notice">${face(p.name, 'happy')}<h2>Thank you, we got your application</h2><p>The organizers will review it. Save this page: your shifts and your check-in code will appear here.</p></div>` : ''}
       ${p.status === 'declined' ? html`<div class="panel"><h2>Not needed this time</h2><p>The organizers could not place you at this event. Thank you for offering to help.</p></div>` : ''}
-      ${p.status === 'approved' ? html`<section class="pass"><i class="hole" aria-hidden="true"></i><p class="pass-ev">${p.event.name}</p><h1>${p.name}</h1><p class="pass-at">${where(p.event)}</p><div id="qr" role="img" aria-label="Your check-in QR code"></div><p><b>Show this code when you arrive</b></p></section>
+      ${p.status === 'approved' ? html`<section class="pass"><i class="hole" aria-hidden="true"></i><p class="pass-ev">${p.event.name}</p>${face(p.name, 'happy')}<h1>${p.name}</h1><p class="pass-at">${where(p.event)}</p><div id="qr" role="img" aria-label="Your check-in QR code"></div><p><b>Show this code when you arrive</b></p></section>
         <h2>Your shifts</h2>
         ${next.length ? html`<ul class="plain">${next.map(s => html`<li class="panel stub"><b class="big-post">${s.post}</b>
           <p class="slot">${icon('clock', 16)}${when(s.start, s.end)}</p>${s.location && html`<p class="slot">${icon('map-pin', 16)}${s.location}</p>`}${s.notes && html`<p class="hint">${s.notes}</p>`}

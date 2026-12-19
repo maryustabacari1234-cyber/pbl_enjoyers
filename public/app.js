@@ -1,12 +1,12 @@
-import { $, html, api, clock, day, sameDay, span, when, duration, toInput, fromInput, withTimes, toast, openDialog, ask, onSubmit, drawQr, loadScanner, copy, mark, gateArt } from './lib.js';
+import { $, html, api, clock, day, sameDay, span, when, duration, toInput, fromInput, withTimes, toast, openDialog, ask, onSubmit, drawQr, loadScanner, copy, mark, face, gateArt } from './lib.js';
 import { HOUR, MIN, EARLY, LABEL, shiftStatus, postStatus, byUrgency, buildAlerts, checkAssign, candidates, covers, phase, isPresent, isLate, dueAt, assignedHours, relevantAssignment, unclear } from '/shared/rules.js';
 import { decode, parseCsv, guessFields, toPeople, FIELDS } from '/shared/csv.js';
 import { applyPage, passPage } from './volunteer.js';
 import { icon } from './icons.js';
 
 const app = $('#app');
-const VIEWS = { dashboard: 'Dashboard', schedule: 'Schedule', volunteers: 'Volunteers', checkin: 'Check-in', history: 'History' };
-const S = { user: null, events: [], ev: null, view: 'dashboard', open: new Set(), allAlerts: false, day: null, picked: null, pq: '', vq: '', vf: 'all', cq: '', scanned: null, hq: '', hk: '', hp: '', log: [], more: false, offline: false };
+const VIEWS = { dashboard: 'Dashboard', schedule: 'Schedule', checkin: 'Check-in', volunteers: 'Volunteers', history: 'History' };
+const S = { user: null, events: [], ev: null, view: 'dashboard', open: new Set(), allAlerts: false, day: null, only: false, bench: false, picked: null, pq: '', vq: '', vf: 'all', cq: '', scanned: null, hq: '', hk: '', hp: '', log: [], more: false, offline: false };
 let panel = null;      // the open shift/person dialog, re-rendered when data changes
 let dragging = null;
 let stream = null;
@@ -17,11 +17,13 @@ const postOf = shift => byId(S.ev.posts, shift.postId);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const SIGN = { red: 'octagon-alert', yellow: 'triangle-alert', green: 'circle-check', none: 'circle-minus' };
 const badge = (level, label = LABEL[level]) => html`<span class="badge ${level}">${icon(SIGN[level], 15)}${label}</span>`;
-const initials = name => name.split(/\s+/).filter(Boolean).slice(0, 2).map(w => [...w][0]).join('').toUpperCase();
-const avatar = (name, kind = '') => html`<span class="av ${kind}" aria-hidden="true">${initials(name)}</span>`;
+const MOOD = { here: 'happy', late: 'worried', gone: 'away', left: 'away' };
+const avatar = (name, kind = '') => html`<span class="av ${kind}" aria-hidden="true">${face(name, MOOD[kind])}</span>`;
+/** Each post keeps one colour on every screen. */
+const tile = post => html`<span class="tile c${S.ev.posts.findIndex(p => p.id === post.id) % 6}" aria-hidden="true">${[...post.name.trim()][0].toUpperCase()}</span>`;
 const kindOf = (a, shift) => (a.noShow ? 'gone' : isPresent(a) ? 'here' : a.checkedOutAt ? 'left' : isLate(a, shift, Date.now()) ? 'late' : 'due');
 
-/** One token per spot: solid = here, outlined = expected, striped = late, dashed and empty = open. */
+/** One face per spot: smiling with a tick = here, plain = expected, worried = late, dashed and empty = open. */
 function spots(shift, st) {
   const order = ['here', 'left', 'due', 'late'];
   const mine = S.ev.assignments.filter(a => a.shiftId === shift.id && covers(a, shift, Date.now()))
@@ -73,22 +75,23 @@ function dashboard() {
   const open = rows.reduce((t, r) => t + r.open, 0);
   const red = n('red'), yellow = n('yellow');
   const tone = red ? 'red' : yellow ? 'yellow' : n('green') ? 'green' : 'none';
+  const hi = `Hi ${S.user.name.trim().split(/\s+/)[0]}, `;
   const head = red ? `${plural(red, 'post')} ${red === 1 ? 'needs' : 'need'} you now` : yellow ? `${plural(yellow, 'post')} ${yellow === 1 ? 'has' : 'have'} gaps to fill`
-    : tone === 'green' ? 'Every post is on track' : 'Nothing is scheduled';
+    : tone === 'green' ? 'everything is on track' : 'nothing is scheduled yet';
   const live = now >= event.start && now < event.end;
   const time = now < event.start ? `Starts in ${duration(event.start - now)}` : live ? `Under way, ends in ${duration(event.end - now)}` : 'This event has ended';
   if (!posts.length) return empty('map-pin', 'Set up your first post', 'A post is a place that needs people, such as Registration or Parking. Add posts, then give each one its shifts.', html`<button class="primary big" data-act="new-post">${icon('plus')}Add a post</button>`);
   const shown = S.allAlerts ? alerts : alerts.slice(0, 3);
   return html`
   <section class="hero ${tone}">
-    <div class="say"><p class="when ${live ? 'live' : ''}">${time}</p><h1>${head}</h1></div>
+    <div class="say">${face(event.name, { red: 'worried', yellow: 'ok', green: 'happy', none: 'away' }[tone])}<div><p class="when">${time}</p><h1>${hi}${head}</h1></div></div>
     <div class="now-here">${due ? html`<p><b>${here}</b> of ${due} here now</p><div class="meter" aria-hidden="true"><i style="width:${Math.min(100, (here / due) * 100)}%"></i></div>` : html`<p>No shift is running right now</p>`}
       <p>${open ? html`<b>${open}</b> open ${open === 1 ? 'spot' : 'spots'} still to fill` : 'Every spot is filled'}</p></div>
     <ul class="tally">${[['red', 'Critical'], ['yellow', 'At risk'], ['green', 'On track']].map(([l, t]) => html`<li>${icon(SIGN[l], 20)}<b>${n(l)}</b>${t}</li>`)}</ul>
   </section>
   <section class="center" aria-labelledby="ac"><div class="head"><h2 id="ac">Action center <span class="count">${alerts.length}</span></h2>
     ${alerts.length > 3 ? html`<button class="quiet" data-act="all-alerts">${S.allAlerts ? 'Show fewer' : `Show all ${alerts.length}`}</button>` : ''}</div>
-    ${shown.length ? html`<ul class="queue">${shown.map(alertRow)}</ul>` : html`<p class="calm good">${icon('circle-check', 24)}Nothing needs your attention.</p>`}</section>
+    ${shown.length ? html`<ul class="queue">${shown.map(alertRow)}</ul>` : html`<p class="calm good">${face(event.name, 'happy')}All quiet. Nothing needs you right now.</p>`}</section>
   <section aria-labelledby="po"><div class="head"><h2 id="po">Posts <span class="count">${posts.length}</span></h2><button data-act="new-post">${icon('plus')}Add a post</button></div>
     <div class="posts">${rows.map(postCard)}</div></section>`;
 }
@@ -109,7 +112,7 @@ function postCard(r) {
   const { post, focus } = r, open = S.open.has(post.id), now = Date.now(), live = focus?.phase === 'live';
   return html`<article class="post ${r.level} ${open ? 'open' : ''}">
     <button class="face" data-act="toggle" data-id="${post.id}" aria-expanded="${open}">
-      <span class="title"><b>${post.name}</b>${post.location && html`<span>${icon('map-pin', 14)}${post.location}</span>`}</span>${badge(r.level)}
+      <span class="title">${tile(post)}<span><b>${post.name}</b>${post.location && html`<span>${icon('map-pin', 14)}${post.location}</span>`}</span></span>${badge(r.level)}
       ${focus ? html`${spots(focus.shift, focus)}<span class="num"><b>${live ? focus.present : focus.filled}<small>/${focus.needed}</small></b>${live ? 'here' : 'filled'}</span>` : ''}
       <span class="why">${r.level === 'none' || r.level === 'green' ? r.reason : `${r.reason}${r.worst !== focus ? `, ${when(r.worst.shift.start, r.worst.shift.end)}` : ''}`}</span>
       ${focus ? html`<span class="slot">${icon('clock', 14)}${live ? `Now, ${span(focus.shift.start, focus.shift.end)}` : `Next, ${when(focus.shift.start, focus.shift.end)}`}</span>` : ''}
@@ -124,54 +127,52 @@ function postCard(r) {
 }
 
 // ---- schedule ----
+// A day calendar: time runs down, one column per post, one face per person. Names appear on hover and in the panel.
 function schedule() {
   const { event, posts, shifts, people } = S.ev, now = Date.now();
-  if (!posts.length) return empty('calendar-range', 'No posts to schedule yet', 'Add a post and its shifts first, then drag volunteers onto them.', html`<button class="primary big" data-act="new-post">${icon('plus')}Add a post</button>`);
+  if (!posts.length) return empty('calendar-range', 'No posts to schedule yet', 'Add a post and its shifts first, then choose who works on them.', html`<button class="primary big" data-act="new-post">${icon('plus')}Add a post</button>`);
+  const startOf = t => new Date(t).setHours(0, 0, 0, 0);
   const days = [];
-  for (const d = new Date(event.start); d.getTime() < event.end; d.setDate(d.getDate() + 1), d.setHours(0, 0, 0, 0)) days.push(new Date(d).setHours(0, 0, 0, 0));
-  const key = days.includes(S.day) ? S.day : days.find(d => sameDay(d, now)) ?? days[0];
-  const midnight = new Date(key).setHours(24, 0, 0, 0);
-  const today = shifts.filter(s => s.start < midnight && s.end > key);
-  // Show the working part of the day, not empty hours around it.
-  const lo = today.length ? Math.max(key, Math.min(...today.map(s => s.start))) : Math.max(key, event.start);
-  const hi = today.length ? Math.min(midnight, Math.max(...today.map(s => s.end))) : Math.min(midnight, event.end);
-  const from = Math.floor(lo / HOUR) * HOUR, to = Math.max(from + HOUR, Math.ceil(hi / HOUR) * HOUR);
-  const unit = 15 * MIN, cols = Math.round((to - from) / unit), hours = cols / 4;
-  const col = t => Math.min(cols, Math.max(0, Math.round((t - from) / unit))) + 1;
-  const list = people.filter(p => p.status === 'approved' && p.name.toLowerCase().includes(S.pq.toLowerCase()))
-    .map(p => ({ p, h: assignedHours(S.ev, p.id) })).sort((a, b) => a.h - b.h || a.p.name.localeCompare(b.p.name));
+  for (const d = new Date(startOf(event.start)); d.getTime() < event.end; d.setDate(d.getDate() + 1)) days.push(d.getTime());
+  // A shift belongs to the day it starts on. Skip a last "day" that is only the end of the night before.
+  const last = days.at(-1);
+  if (days.length > 1 && event.end - last <= 6 * HOUR && !shifts.some(s => startOf(s.start) === last)) days.pop();
+  const key = days.includes(S.day) ? S.day : days.filter(d => d <= now).at(-1) ?? days[0];
+  const all = shifts.filter(s => startOf(s.start) === key).map(s => ({ s, st: shiftStatus(s, S.ev.assignments, now) })).sort((a, b) => a.s.start - b.s.start);
+  const gaps = all.filter(x => x.st.open), shown = S.only ? gaps : all;
+  const cols = S.only ? posts.filter(p => gaps.some(x => x.s.postId === p.id)) : posts;
+  const lo = all.length ? Math.min(...all.map(x => x.s.start)) : Math.max(key, event.start), hi = all.length ? Math.max(...all.map(x => x.s.end)) : lo + 8 * HOUR;
+  const from = Math.floor(lo / HOUR) * HOUR, hours = Math.max(1, Math.ceil((hi - from) / HOUR)), at = t => (t - from) / HOUR;
   const picked = S.picked && byId(people, S.picked);
+  const list = !S.bench ? [] : people.filter(p => p.status === 'approved' && p.name.toLowerCase().includes(S.pq.toLowerCase()))
+    .map(p => ({ p, h: assignedHours(S.ev, p.id) })).sort((a, b) => a.h - b.h || a.p.name.localeCompare(b.p.name));
   return html`<div class="head page"><h1>Schedule</h1>
-    ${days.length > 1 ? html`<div class="seg" role="group" aria-label="Day">${days.map(d => html`<button data-act="day" data-id="${d}" aria-pressed="${d === key}">${day(d)}</button>`)}</div>` : html`<span>${day(key)}</span>`}</div>
-  <p class="tip ${picked ? 'on' : ''}">${picked ? html`<b>Choose a shift for ${picked.name}.</b> Faded shifts are not possible. <button class="link" data-act="pick" data-id="${picked.id}">Cancel</button>` : 'Drag a volunteer onto a shift, or tap a volunteer and then a shift. Open a shift to replace someone.'}</p>
-  <div class="sched">
-    <aside class="panel bench"><label>Volunteers<span class="search">${icon('search', 18)}<input id="pq" type="search" placeholder="Search by name" value="${S.pq}" data-input="pq"></span></label>
-      <ul class="plain">${list.map(({ p, h }) => html`<li><button class="chip" draggable="true" data-act="pick" data-id="${p.id}" data-person="${p.id}" aria-pressed="${S.picked === p.id}">${avatar(p.name)}<b>${p.name}</b><span>${h ? `${+h.toFixed(1)} h` : 'No shifts'}</span></button></li>`)}</ul>
-      ${list.length ? '' : html`<p class="hint">${S.pq ? 'No match.' : 'No approved volunteers yet.'}</p>`}</aside>
-    <div class="board" id="board" tabindex="0" aria-label="Shifts by post and time"><div class="grid" style="min-width:${hours * 62 + 136}px">
-      <div class="times"><span></span><div style="grid-template-columns:repeat(${hours},1fr)">${Array.from({ length: hours }, (_, i) => html`<span>${clock(from + i * HOUR)}</span>`)}</div></div>
-      ${posts.map(post => {
-        const ends = [], mine = today.filter(s => s.postId === post.id);
-        return html`<div class="lane"><div class="name"><b>${post.name}</b><button class="sm" data-act="new-shift" data-id="${post.id}" aria-label="Add shifts to ${post.name}">${icon('plus', 16)}Shift</button></div>
-          <div class="track" style="grid-template-columns:repeat(${cols},minmax(0,1fr));--h:${hours}">
-          ${now > from && now < to ? html`<i class="now" style="left:${((now - from) / (to - from)) * 100}%"></i>` : ''}
-          ${mine.map(s => {
-            let row = ends.findIndex(e => e <= s.start);
-            if (row < 0) row = ends.length;
-            ends[row] = s.end;
-            return shiftBlock(s, `grid-column:${col(s.start)}/${Math.max(col(s.end), col(s.start) + 1)};grid-row:${row + 1}`, picked);
-          })}</div></div>`;
-      })}</div></div></div>`;
+    ${days.length > 1 ? html`<div class="seg" role="group" aria-label="Day">${days.map(d => html`<button data-act="day" data-id="${d}" aria-pressed="${d === key}">${sameDay(d, now) ? 'Today' : day(d)}</button>`)}</div>` : html`<span class="lead">${sameDay(key, now) ? 'Today' : day(key)}</span>`}
+    <div class="calbar"><button class="tog" data-act="only" data-id="${S.only ? 0 : 1}" aria-pressed="${S.only}"><i class="av open" aria-hidden="true"></i>Needs people<b>${gaps.length}</b></button><button class="tog people" data-act="bench" aria-pressed="${!!S.bench}">${icon('users', 18)}People</button></div></div>
+  ${picked ? html`<p class="tip on">${avatar(picked.name)}<b>Where should ${picked.name.split(' ')[0]} go?</b><button class="sm" data-act="pick" data-id="${picked.id}">Cancel</button></p>` : ''}
+  <div class="sched ${S.bench ? 'with' : ''}">
+    ${S.only && !gaps.length ? html`<p class="calm good">${face(event.name, 'happy')}Every spot has someone.</p>` : html`<div class="cal" id="board" tabindex="0" aria-label="Calendar" style="--n:${cols.length};--hours:${hours}">
+      <div class="corner"></div>${cols.map(p => html`<div class="colhead">${tile(p)}<b>${p.name}</b><button class="quiet" data-act="new-shift" data-id="${p.id}" aria-label="Add a shift to ${p.name}" title="Add a shift">${icon('plus', 16)}</button></div>`)}
+      <div class="axis" aria-hidden="true">${Array.from({ length: hours }, (_, i) => html`<span style="top:calc(${i} * var(--hh))">${clock(from + i * HOUR)}</span>`)}${now > from && at(now) < hours ? html`<em style="top:calc(${at(now).toFixed(3)} * var(--hh))">${clock(now)}</em>` : ''}</div>
+      ${cols.map(p => {
+        const ends = [], mine = shown.filter(x => x.s.postId === p.id).map(x => { let l = ends.findIndex(e => e <= x.s.start); if (l < 0) l = ends.length; ends[l] = x.s.end; return { ...x, l }; });
+        return html`<div class="col">${mine.map(x => calBlock(x.s, x.st, picked, `top:calc(${at(x.s.start)} * var(--hh));height:calc(${(x.s.end - x.s.start) / HOUR} * var(--hh));left:${(x.l / ends.length) * 100}%;width:${100 / ends.length}%`))}</div>`;
+      })}
+      ${now > from && at(now) < hours ? html`<i class="now" style="top:calc(var(--headh) + ${at(now).toFixed(3)} * var(--hh))"></i>` : ''}</div>`}
+    ${S.bench ? html`<aside class="panel bench"><label><span class="sr">Search people</span><span class="search">${icon('search', 18)}<input id="pq" type="search" placeholder="Drag someone in" value="${S.pq}" data-input="pq"></span></label>
+      <ul class="plain">${list.map(({ p, h }) => html`<li><button class="chip" draggable="true" data-act="pick" data-id="${p.id}" data-person="${p.id}" aria-pressed="${S.picked === p.id}" title="${h ? `${+h.toFixed(1)} h scheduled` : 'No shifts yet'}">${avatar(p.name)}<b>${p.name}</b>${h ? '' : html`<span>Free</span>`}</button></li>`)}</ul>
+      ${list.length ? '' : html`<p class="hint">${S.pq ? 'No match.' : 'No approved volunteers yet.'}</p>`}</aside>` : ''}</div>
+  <ul class="key" aria-hidden="true"><li><i class="av here"></i>Here</li><li><i class="av late"></i>Late</li><li><i class="av open"></i>Free spot</li></ul>`;
 }
-function shiftBlock(s, style, picked) {
-  const now = Date.now(), st = shiftStatus(s, S.ev.assignments, now);
-  const no = picked && checkAssign(S.ev, picked, s, now).blocks.length;
-  return html`<div class="block ${st.level} ${no ? 'no' : picked ? 'yes' : ''}" style="${style}" data-shift="${s.id}">
-    <button class="face" data-act="block" data-id="${s.id}" aria-label="${postOf(s).name} ${span(s.start, s.end)}, ${st.filled} of ${s.needed} filled"><span>${span(s.start, s.end)}</span><b>${st.filled}/${s.needed}</b></button>
-    ${S.ev.assignments.filter(a => a.shiftId === s.id).map(a => {
-      const p = byId(S.ev.people, a.personId), fixed = a.checkedInAt || a.noShow;
-      return html`<button class="chip ${attendance(a, s).cls} ${a.noShow ? 'gone' : ''}" draggable="${!fixed && st.phase !== 'ended'}" data-act="shift" data-id="${s.id}" data-person="${p.id}" data-from="${a.id}" title="${p.name}, ${attendance(a, s).text}">${avatar(p.name, kindOf(a, s))}<span>${p.name}</span></button>`;
-    })}</div>`;
+function calBlock(s, st, picked, style) {
+  const now = Date.now(), post = postOf(s), ended = st.phase === 'ended';
+  const why = picked && checkAssign(S.ev, picked, s, now).blocks;
+  const mine = S.ev.assignments.filter(a => a.shiftId === s.id).map(a => ({ a, p: byId(S.ev.people, a.personId) }));
+  const open = ended ? 0 : st.open, label = `${post.name}, ${when(s.start, s.end)}. ${st.reason}. ${mine.map(({ a, p }) => `${p.name}, ${attendance(a, s).text}`).join('. ')}`;
+  return html`<div class="block c${S.ev.posts.indexOf(post) % 6} ${st.level} ${ended ? 'ended' : ''} ${why ? (why.length ? 'no' : 'yes') : ''}" style="${style}" data-shift="${s.id}"><div class="in">
+    <button class="hit" data-act="block" data-id="${s.id}" aria-label="${label}" title="${why?.length ? why[0] : `${span(s.start, s.end)}, ${st.reason}`}"></button>
+    <span class="top"><small>${span(s.start, s.end)}</small>${ended ? '' : html`<span class="sig ${st.level}">${icon(SIGN[st.level], 16)}</span>`}</span>
+    <span class="faces">${mine.map(({ a, p }) => html`<span data-act="block" data-id="${s.id}" draggable="${!(a.checkedInAt || a.noShow || ended)}" data-person="${p.id}" data-from="${a.id}" title="${p.name}, ${attendance(a, s).text}">${avatar(p.name, kindOf(a, s))}</span>`)}${Array.from({ length: Math.min(open, 12) }, () => html`<i class="av open">${icon('plus', 15)}</i>`)}</span></div></div>`;
 }
 async function assign(shiftId, personId, extra = {}) {
   const person = byId(S.ev.people, personId), shift = byId(S.ev.shifts, shiftId);
@@ -222,7 +223,7 @@ function checkin() {
   return html`<div class="head page"><h1>Check-in</h1></div>
   ${who ? scannedCard(who, now) : html`<button class="scanbar" data-act="scan"><span class="disc">${icon('scan-line', 30)}</span><span><b>Scan a QR code</b><span>Point the camera at a volunteer's pass</span></span></button>`}
   <label class="find">Or find someone by name<span class="search">${icon('search', 18)}<input id="cq" type="search" value="${S.cq}" data-input="cq" autocomplete="off"></span></label>
-  ${groups.length ? html`<div class="groups">${groups.map(({ s }) => html`<section class="panel"><header class="head"><h2>${postOf(s).name}</h2><span class="slot">${icon('clock', 14)}${when(s.start, s.end)}</span></header>${rosterOf(s, q)}</section>`)}</div>`
+  ${groups.length ? html`<div class="groups">${groups.map(({ s }) => html`<section class="panel"><header class="head"><h2 class="named">${tile(postOf(s))}${postOf(s).name}</h2><span class="slot">${icon('clock', 14)}${when(s.start, s.end)}</span></header>${rosterOf(s, q)}</section>`)}</div>`
     : html`<p class="calm">${icon('clock', 24)}${q ? 'Nobody with that name is expected now.' : 'Nobody is expected right now. Check-in opens one hour before each shift.'}</p>`}`;
 }
 function rosterOf(s, q) {
@@ -233,7 +234,7 @@ function scannedCard(p, now) {
   const m = relevantAssignment(S.ev, p.id, now);
   const next = S.ev.assignments.filter(a => a.personId === p.id && !a.noShow && !a.checkedInAt).map(a => byId(S.ev.shifts, a.shiftId)).filter(s => s.start > now).sort((a, b) => a.start - b.start)[0];
   const here = m && isPresent(m.a);
-  return html`<section class="scanned ${here ? 'green' : m ? 'ready' : 'yellow'}"><span class="face-id" aria-hidden="true">${here ? icon('check', 40) : initials(p.name)}</span><div><h2>${p.name}</h2>
+  return html`<section class="scanned ${here ? 'green' : m ? 'ready' : 'yellow'}"><span class="face-id" aria-hidden="true">${face(p.name, here ? 'happy' : 'ok')}</span><div><h2>${p.name}</h2>
     ${m ? html`<p><b>${postOf(m.shift).name}</b>${postOf(m.shift).location && `, ${postOf(m.shift).location}`}<br>${when(m.shift.start, m.shift.end)}</p>${here ? html`<p>Checked in at ${clock(m.a.checkedInAt)}</p>` : ''}`
       : html`<p>${p.status !== 'approved' ? 'This person is not approved for this event.' : next ? `Too early. The next shift is ${postOf(next).name}, ${when(next.start, next.end)}.` : 'No shift to check in to right now.'}</p>`}</div>
     <div class="row">${m ? html`<button class="big ${here ? '' : 'primary'}" data-act="${here ? 'out' : 'in'}" data-id="${m.a.id}">${here ? 'Check out' : 'Check in'}</button>` : ''}<button class="big ${here || !m ? 'primary' : ''}" data-act="scan">Scan next</button><button class="big quiet" data-act="clear-scan">Close</button></div></section>`;
@@ -325,7 +326,7 @@ function shiftPanel(id, replacing = null) {
     const show = st.phase !== 'ended' && (oldP || st.open);
     const list = show ? candidates(S.ev, shift, now, oldP ? old.id : null).filter(c => c.person.id !== oldP?.id) : [];
     const free = list.filter(c => !c.warnings.length).length;
-    return html`${closeBtn}<h2>${post.name}</h2><p>${when(shift.start, shift.end)}${post.location && `, ${post.location}`}</p><p class="stat">${badge(st.level)} ${st.reason}</p>
+    return html`${closeBtn}<h2 class="named">${tile(post)}${post.name}</h2><p>${when(shift.start, shift.end)}${post.location && `, ${post.location}`}</p><p class="stat">${badge(st.level)} ${st.reason}</p>
       ${roster(shift)}
       ${show ? html`<div class="head"><h3>${oldP ? `Replace ${oldP.name} with` : `Fill ${plural(st.open, 'open spot')}`}</h3>
         ${!oldP && free ? html`<button class="primary sm" data-act="fill" data-id="${id}">Assign best ${Math.min(free, st.open)}</button>` : ''}${oldP ? html`<button class="sm" data-act="shift" data-id="${id}">Cancel</button>` : ''}</div>
@@ -490,6 +491,8 @@ const ACT = {
   toggle: redraw(id => { S.open.delete(+id) || S.open.add(+id); }),
   'all-alerts': redraw(() => { S.allAlerts = !S.allAlerts; }),
   day: redraw(id => { S.day = +id; }),
+  only: redraw(id => { S.only = id === '1'; }),
+  bench: redraw(() => { S.bench = !S.bench; S.picked = null; S.pq = ''; }),
   vf: redraw(id => { S.vf = id; }),
   pick: redraw(id => { S.picked = S.picked === +id ? null : +id; }),
   'clear-scan': redraw(() => { S.scanned = null; }),

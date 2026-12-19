@@ -20,9 +20,16 @@ export async function api(method, path, body) {
 }
 
 // ---- brand ----
-export const mark = () => raw('<svg class="mark" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><circle cx="9" cy="10" r="5" fill="currentColor"/><circle cx="23" cy="10" r="5" fill="currentColor"/><circle cx="9" cy="23" r="5" fill="currentColor"/><circle cx="23" cy="23" r="4" fill="none" stroke="currentColor" stroke-width="2.4" stroke-dasharray="3.6 2.7"/></svg>');
-const tokens = 'here here here here due here here late here open here here here due here here open here here here'.split(' ');
-export const gateArt = (title, text) => html`<aside class="gate-art"><p class="brand">${mark()}<span>Volunteer desk</span></p><div class="crowd" aria-hidden="true">${tokens.map(t => html`<i class="${t}"></i>`)}</div><div><h2>${title}</h2><p>${text}</p></div></aside>`;
+export const mark = () => raw('<svg class="mark" viewBox="0 0 40 40" width="32" height="32" aria-hidden="true"><rect x="2" y="2" width="36" height="36" rx="14" fill="currentColor"/><g fill="#fff"><circle cx="14" cy="17" r="2.6"/><circle cx="26" cy="17" r="2.6"/></g><path d="M12 24q8 8 16 0" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg>');
+
+// ---- faces: every person gets their own colour, shape and eyes, always the same ones ----
+const hash = s => { let h = 7; for (const c of String(s)) h = (h * 31 + c.codePointAt(0)) >>> 0; return h; };
+const EYES = ['<circle cx="14" cy="18" r="2.2"/><circle cx="26" cy="18" r="2.2"/>', '<ellipse cx="14.5" cy="17.5" rx="1.9" ry="2.9"/><ellipse cx="25.5" cy="17.5" rx="1.9" ry="2.9"/>', '<circle cx="16" cy="18" r="2"/><circle cx="24" cy="18" r="2"/>'];
+const line = d => `<path d="${d}" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/>`;
+const MOUTH = { happy: '<path d="M13 23.5h14q-1 7-7 7t-7-7z"/>', ok: line('M14.5 25q5.5 4.5 11 0'), worried: line('M15 28q5-4.5 10 0'), away: line('M16 26.5h8') };
+export const face = (seed, mood = 'ok') => { const h = hash(seed); return raw(`<svg class="mug c${h % 6} k${(h >>> 5) % 3}" viewBox="0 0 40 40" aria-hidden="true"><g fill="currentColor">${mood === 'away' ? line('M12 18h4.5') + line('M23.5 18h4.5') : EYES[(h >>> 9) % 3]}${MOUTH[mood]}</g></svg>`); };
+const crew = [['Ana', 'happy'], ['Bo', 'ok'], ['Cleo', 'happy'], ['Dan', 'ok'], ['Emi', 'happy'], ['Finn', 'worried'], ['Gia', 'happy'], ['Hugo', 'ok'], ['Iris', 'happy'], ['Jon', 'happy'], ['Kai', 'ok']];
+export const gateArt = (title, text) => html`<aside class="gate-art"><p class="brand">${mark()}<span>Volunteer desk</span></p><div class="crowd" aria-hidden="true">${crew.map(([n, m]) => face(n, m))}<i class="open"></i></div><div><h2>${title}</h2><p>${text}</p></div></aside>`;
 
 // ---- time ----
 const T = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });

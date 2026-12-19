@@ -1,35 +1,48 @@
 # Volunteer desk design system
 
-White, quiet and minimal. Tokens live at the top of `public/style.css`.
+Friendly, calm and easy to read. Tokens live at the top of `public/style.css`.
 
 ## Rules
 
-1. **White first.** Surfaces are white and separated by thin lines, not shadows or filled blocks.
-2. **One blue.** A calm blue marks links, the current page and the main action. Small buttons in lists are tinted; only full-size main buttons are solid.
-3. **Red, amber and green only ever mean status**, always muted, and always with an icon and words: Critical, At risk, On track.
-4. **Every spot is a person.** Solid green: here. Outlined: expected. Red outline: late. Empty dashed circle: open.
-5. **Order by urgency**: state of the event, then what to do next, then all posts.
+1. **Every person has a face.** Same name, same colour, shape and eyes, on every screen (`face()` in `public/lib.js`). The face shows the state: smiling with a green tick is here, plain is expected, worried with a red mark is late, eyes closed is gone. The words are always next to it or in its label.
+2. **Every post has a colour**, used only for its tile and never for status.
+3. **Red, amber and green only ever mean status**, always with an icon and words.
+4. **A free spot is a button.** A dashed circle with a plus. Nobody should have to work out where a gap is.
+5. **Show, then tell.** The schedule uses position, colour and faces. Names and details appear on hover or tap, not all at once.
+6. **Order by urgency**: state of the event, then what to do next, then all posts.
+7. **Friendly, not silly.** Short and warm wording; no jokes where something is wrong.
 
 ## Foundations
 
 | Item | Value |
 | --- | --- |
-| Typeface | Onest, served by the app (Latin, Latin Extended, Cyrillic), 16px base, weights 400 to 600 |
-| Blue | `#3a5f9b`, tint `#eff3f9` |
-| Text | `#1f2630`, secondary `#626c7a` |
-| Lines | `#e8ebef` |
-| Status | red `#b5483f`, amber `#d3a13f`, green `#3f7a5b` |
-| Corners | 12px cards, 8px controls, 16px dialogs |
-| Motion | 140ms feedback, 220ms entrances, none when reduced motion is on |
-| Icons | Lucide, `public/icons.js`, 2px stroke, always with a label |
+| Typeface | Onest, served by the app (Latin, Latin Extended, Cyrillic), 16px base |
+| Page and cards | sky `#eaf2f9`, white cards |
+| Blue | `#4264b5`, tint `#e6edfa` |
+| Text | `#222b3d`, secondary `#566276` |
+| Status | red `#bf4a3f`, amber `#dba43a`, green `#3c7d5a` |
+| Post and face colours | sky, lilac, pink, aqua, periwinkle, sand (`.c0` to `.c5`) |
+| Corners | 20px cards, 12px controls, 24px dialogs |
+| Icons | Lucide, `public/icons.js`, always with a label |
 
 Light is the default on every device. Dark is a choice in the account menu.
 
-## Layout
+## Schedule
 
-- 900px and wider: white sidebar. Narrower: slim top bar and a five-item bottom bar.
-- Details open in a panel from the right. Forms open in a centred dialog and ask before discarding changes.
+A day calendar: time runs down, one column per post in the post's colour, a line for now. Inside a block: its time, one status sign, one face per person, one dashed circle per free spot. Nothing else.
+
+- "Needs people" shows only shifts with free spots, and only their posts.
+- "People" opens the list to drag from; it is closed by default.
+- Tapping a block opens its panel with names, check-in, replacement and the ranked list of people.
+- Every block has a full spoken label, so nothing is only visual.
+- A shift belongs to the day it starts on, so a night shift is drawn in one piece.
+
+## Phones
+
+- Bottom bar with a raised Check-in button in the middle.
+- Every panel and form is a sheet from the bottom; actions fill the width.
+- The people list is hidden: tapping a block offers the same choice with one thumb.
 
 ## Minimums
 
-Text contrast 4.5:1 (large text 3:1) in both themes, 44px touch targets on touch screens, visible focus, no sideways page scrolling at 375px, and a tap alternative for every drag.
+Text contrast 4.5:1 (large text 3:1) in both themes, 44px touch targets on touch screens, visible focus, no sideways page scrolling at 375px, a tap alternative for every drag, no motion when reduced motion is on.
