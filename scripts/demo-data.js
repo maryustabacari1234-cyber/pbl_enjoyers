@@ -56,6 +56,28 @@ export function extras(db) {
     }))));
   }
 
+  // Early shifts at the live event that are already finished and rated, so the "This event" leaderboard
+  // on the volunteer Team page has places from the start. Added once, also to an existing demo database.
+  const live = db.get("SELECT id, start FROM events WHERE name = 'Riverside Winter Fair'");
+  if (live && live.start + 2 * HOUR <= Date.now() && !db.get(`SELECT 1 FROM assignments a JOIN shifts s ON s.id = a.shift_id JOIN posts p ON p.id = s.post_id
+    WHERE p.event_id = ? AND a.checked_out_at IS NOT NULL`, live.id)) {
+    // [post, hours, [volunteer, stars]]: points are hours times stars, so places come out spread over the podium.
+    const early = [['Registration', 2, [['amara', 5], ['farah', 4], ['kofi', 3]]], ['Food tent', 1.5, [['ben', 4], ['lena', 3], ['quinn', 4], ['goran', 2]]],
+      ['First aid', 1.8, [['chiara', 5], ['hana', 4]]], ['Parking', 1, [['elif', 4], ['julia', 5]]]];
+    for (const [name, hours, crew] of early) {
+      const postId = db.get('SELECT id FROM posts WHERE event_id = ? AND name = ?', live.id, name)?.id;
+      if (!postId) continue;
+      const end = live.start + hours * HOUR, s = db.insert('INSERT INTO shifts (post_id, start, end, needed) VALUES (?,?,?,?)', postId, live.start, end, crew.length);
+      for (const [first, stars] of crew) {
+        const personId = db.get("SELECT id FROM people WHERE event_id = ? AND email = ? AND status = 'approved'", live.id, `${first}@example.test`)?.id;
+        if (!personId) continue;
+        db.record(db.insert('INSERT INTO assignments (shift_id, person_id, checked_in_at, checked_out_at, rating, created) VALUES (?,?,?,?,?,?)',
+          s, personId, live.start - 5 * MIN, end, stars, live.start - 24 * HOUR));
+      }
+    }
+    db.log(live.id, 'Demo data', 'schedule', 'added finished early shifts with stars');
+  }
+
   // Sample stars and Info page texts, only where nothing was written yet.
   db.run("UPDATE contributions SET rating = 3 + (length(name) + start / 3600000 + length(post)) % 3 WHERE event_key LIKE 'demo-%' AND rating IS NULL");
   db.run(`UPDATE events SET meet = ?, contact = ?, contact_phone = ?, bring = ?, info = ? WHERE name = 'Riverside Winter Fair' AND meet = '' AND contact = '' AND contact_phone = '' AND bring = '' AND info = ''`,
