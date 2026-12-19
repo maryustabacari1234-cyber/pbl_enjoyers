@@ -116,13 +116,14 @@ export async function passPage(token, said = null) {
       <details id="set-pw"><summary>${icon('lock', 18)}${p.hasLogin ? 'Change your password' : 'Set a password'}</summary><form id="pwform">${p.hasLogin ? '' : html`<p class="hint">Then you can sign in with your email instead of your personal link.</p>`}
         ${p.hasLogin ? passwordField(false, 'Current password', 'current') : ''}${passwordField(true, p.hasLogin ? 'New password' : 'Password')}<p class="error" role="alert"></p><button class="primary" type="submit">Save password</button></form></details>
       <details id="set-rights"><summary>${icon('check', 18)}What you can do here</summary><ul class="rights">${[p.event.selfSignup && 'Choose free shifts in the calendar', p.event.selfSignup ? 'Find a replacement, or take over from someone' : 'Ask for a replacement', 'Give up a shift before it starts', 'Earn badges and choose whether your place is shown'].filter(Boolean).map(x => html`<li>${icon('check', 18)}${x}</li>`)}</ul><p class="hint">${p.event.selfSignup ? 'Organizers plan the event, approve people, check everyone in and rate finished shifts.' : 'For this event the organizers decide who works where.'}</p></details>
-      <div class="row"><button data-do="copy">${icon('copy', 18)}Copy my personal link</button><a class="btn" href="/" data-do="bye">${icon('log-out', 18)}Sign out</a></div><p class="hint">Your link opens this page. Keep it to yourself.</p></div></section>`;
+      <button class="go" data-do="copy">${icon('copy', 18)}<span class="txt">Copy my personal link<small>It opens this page. Keep it to yourself.</small></span></button>
+      <a class="go" href="/" data-do="bye">${icon('log-out', 18)}Sign out</a></div></section>`;
   function progressCard() {
     const g = p.progress, top = shown(g), place = team?.event.list.find(x => x.me)?.place;
     const next = g.badges.filter(b => !b.at).sort((a, b) => b.have / badgeOf(b.key).need - a.have / badgeOf(a.key).need)[0];
     return html`<section><h2>My progress</h2><div class="panel prog"><div class="vcard">${levelCard(g)}</div>${stats(g)}
-      <div class="minis big">${top.length ? top.map(k => medal(k, { size: 60, label: badgeOf(k).name })) : medal(next.key, { locked: true, size: 60 })}${top.length ? '' : html`<span class="hint">Next badge: ${badgeOf(next.key).name}</span>`}</div>
-      <div class="row"><a class="btn" href="#badges">See my badges</a>${place ? html`<a class="btn quiet" href="#team">Place ${place} at this event</a>` : ''}</div></div></section>`;
+      <div class="links"><a class="go" href="#badges"><span class="txt">My badges${top.length ? '' : html`<small>Next: ${badgeOf(next.key).name}</small>`}</span><span class="minis">${top.length ? top.map(k => medal(k, { size: 36, label: badgeOf(k).name })) : medal(next.key, { locked: true, size: 36 })}</span>${icon('chevron-right', 18)}</a>
+        ${place ? html`<a class="go" href="#team"><span class="txt">My place at this event</span><b>${place}</b>${icon('chevron-right', 18)}</a>` : ''}</div></div></section>`;
   }
 
   const pages = {
@@ -132,7 +133,7 @@ export async function passPage(token, said = null) {
       const pick = html`<a class="btn ${n ? '' : 'primary'}" href="#calendar">${icon('calendar-plus', 18)}${free ? 'Choose a shift' : 'Open the calendar'}</a>`;
       const card = x => html`<article class="panel vcard"><h3 class="named" style="margin:0">${named(x.postId)}</h3><p class="slot">${icon('clock', 16)}${when(x.start, x.end)}</p>${x.location && html`<p class="slot">${icon('map-pin', 16)}${x.location}</p>`}${x.notes && html`<p class="hint">${x.notes}</p>`}${ownState(x)}${ownActions(x)}</article>`;
       const lead = next.filter((x, i) => !i || x.cover), rest = next.filter(x => !lead.includes(x));
-      return html`<section class="hero play me"><div class="say">${portrait(p.name, p.progress.level.number)}<div><p class="when">${p.name}, ${p.progress.level.name}</p><h1>${!n ? 'You have no shifts yet' : n.in ? `You are at ${n.post}` : n.start <= now ? `${n.post} is waiting for you` : `${n.post} in ${duration(n.start - now)}`}</h1>${pick}</div></div>${scene('peek', mates())}</section>
+      return html`<section class="hero play me"><div class="say">${portrait(p.name, p.progress.level.number)}<div><p class="when">${p.name}</p><h1>${!n ? 'You have no shifts yet' : n.in ? `You are at ${n.post}` : n.start <= now ? `${n.post} is waiting for you` : `${n.post} in ${duration(n.start - now)}`}</h1>${pick}</div></div>${scene('peek', mates())}</section>
         ${placedBanner()}${urgentBanner()}
         ${next.length ? html`<section><h2>${next.length > 1 ? 'My next shift' : 'My shift'}</h2><div class="cards">${lead.map(card)}</div>
           ${rest.length ? html`<details id="more-shifts" class="rest"><summary>${icon('calendar-range', 18)}${rest.length === 1 ? '1 more shift' : `${rest.length} more shifts`}</summary><div class="cards">${rest.map(card)}</div></details>` : ''}</section>` : ''}
