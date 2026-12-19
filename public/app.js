@@ -12,7 +12,7 @@ import { badgeOf, levelCard, medal, star, stats } from './rewards.js';
 
 const app = $('#app');
 const VIEWS = { dashboard: 'Dashboard', schedule: 'Schedule', checkin: 'Check-in', volunteers: 'Volunteers', history: 'History' };
-const S = { user: null, events: [], ev: null, view: 'dashboard', open: new Set(), allAlerts: false, day: null, only: false, bench: false, picked: null, pq: '', vq: '', vf: 'all', scan: null, allNext: false, allFree: false, hq: '', hk: '', hp: '', log: [], more: false, offline: false };
+const S = { user: null, events: [], ev: null, view: 'dashboard', open: new Set(), allAlerts: false, day: null, only: false, bench: false, picked: null, pq: '', vq: '', vf: 'all', scan: null, dash: null, rating: [], allNext: false, allFree: false, hq: '', hk: '', hp: '', log: [], more: false, offline: false };
 let panel = null;      // the open shift/person dialog, re-rendered when data changes
 let dragging = null;
 let stream = null;
@@ -92,14 +92,20 @@ function dashboard() {
   const live = rows.filter(r => r.now), cards = [...rows].sort((a, b) => !!b.now - !!a.now || byUrgency(a, b) || (a.focus?.shift.start ?? Infinity) - (b.focus?.shift.start ?? Infinity));
   const ahead = rows.filter(r => r.next).sort((a, b) => a.next.shift.start - b.next.shift.start || byUrgency(a.next, b.next));
   const alerts = buildAlerts(S.ev, now), of = w => alerts.filter(a => a.when === w), problems = of('now'), desk = of('desk');
+  // One screen: the posts, and next to them one list at a time. On a phone the posts are the third tab.
+  const tab = S.dash || (live.length || problems.length || !ahead.length ? 'now' : 'next'), short = ahead.reduce((n, r) => n + r.next.open, 0);
+  const tabs = [['now', 'Now', problems.length, toneOf(problems)], ['next', 'Next', short, short ? 'yellow' : 'green'], ['posts', 'Posts', posts.length, 'none']];
   return html`${hero(now, live, ahead, problems)}
   ${filledNews()}
-  ${live.length || problems.length ? html`<section class="zone" aria-labelledby="z-now"><div class="head"><h2 id="z-now"><i class="beacon ${toneOf(problems)}"></i>Current shift</h2><button class="sm quiet" data-act="report">${icon('flag', 16)}Report a problem</button></div>
-    ${queue(problems, 'allAlerts', 'now') || html`<p class="calm good">${face(S.ev.event.name, 'happy')}All quiet. Nothing needs you right now.</p>`}</section>` : ''}
-  <section class="zone" aria-labelledby="z-posts"><div class="head"><h2 id="z-posts">Posts<span class="count">${posts.length}</span></h2><button data-act="new-post">${icon('plus')}Add a post</button></div>
-    <div class="posts">${cards.map(postCard)}</div></section>
-  ${live.length && ahead.length ? upcoming(now, ahead, of('next')) : queue(of('next').filter(a => a.type !== 'gap'), 'allPlans', 'next')}
-  ${desk.length ? html`<section class="desk" aria-label="When you have a minute">${desk.map(deskItem)}</section>` : ''}`;
+  <div class="dash on-${tab}">
+    <div class="seg" role="group" aria-label="What to show">${tabs.map(([k, l, n, tone]) => html`<button class="t-${k}" data-act="dash" data-id="${k}" aria-pressed="${tab === k}">${l}${n ? html`<span class="n ${{ red: 'alarm', yellow: 'heed' }[tone] || ''}">${n}<span class="sr">${{ now: ' to look at', next: ' people missing', posts: '' }[k]}</span></span>` : ''}</button>`)}</div>
+    <section class="d-posts" aria-labelledby="z-posts"><div class="head"><h2 id="z-posts">Posts<span class="count">${posts.length}</span></h2><button class="sm" data-act="new-post">${icon('plus', 18)}Add a post</button></div>
+      <div class="posts">${cards.map(postCard)}</div></section>
+    <section class="d-now" aria-label="Current shift">${queue(problems, 'allAlerts', 'now') || html`<p class="calm good">${face(S.ev.event.name, 'happy')}${live.length ? 'All quiet. Nothing needs you right now.' : 'No shift is running.'}</p>`}
+      <button class="sm quiet report" data-act="report">${icon('flag', 16)}Report a problem</button></section>
+    <section class="d-next" aria-label="Next shift">${ahead.length ? upcoming(now, ahead, of('next')) : html`<p class="calm">${thing('moon', 52)}Nothing more is planned.</p>`}</section>
+    ${desk.length ? html`<section class="desk" aria-label="When you have a minute">${desk.map(deskItem)}</section>` : ''}
+  </div>`;
 }
 const toneOf = problems => (problems.some(a => a.level === 'red') ? 'red' : problems.length ? 'yellow' : 'green');
 /** The state of the operation right now, in one sentence. What comes next has its own line and can never turn it red. */
@@ -126,12 +132,12 @@ function queue(alerts, flag, zone) {
 function upcoming(now, ahead, warnings) {
   const first = ahead[0].next.shift.start, shown = S.allNext ? ahead : ahead.slice(0, 5), listed = new Set(ahead.map(r => r.next.shift.id));
   const later = ahead.flatMap(r => r.rows).filter(x => x.phase === 'upcoming' && !listed.has(x.shift.id)).reduce((n, x) => n + x.open, 0);
-  return html`<section class="zone next" aria-labelledby="z-next"><div class="head"><h2 id="z-next">${icon('clock', 20)}Next shift<span class="count">in ${duration(first - now)}</span></h2></div>
+  return html`<p class="starts">${icon('clock', 18)}Next shift in ${duration(first - now)}</p>
     <ul class="ahead panel">${shown.map(({ post, next: st }) => html`<li><time>${st.shift.start - now < 18 * HOUR ? '' : html`<small>${day(st.shift.start)}</small>`}${clock(st.shift.start)}</time>${tile(post)}<button class="link" data-act="shift" data-id="${st.shift.id}">${post.name}</button>${spots(st.shift, st)}
       ${st.open ? html`<button class="sm need" data-act="shift" data-id="${st.shift.id}" aria-label="Find ${plural(st.open, 'person', 'people')} for ${post.name}">${icon('user-plus', 16)}Find ${st.open}</button>` : chip(st)}</li>`)}</ul>
     ${ahead.length > 5 ? html`<button class="quiet sm showall" data-act="flip" data-id="allNext">${S.allNext ? 'Show fewer' : `Show all ${ahead.length}`}</button>` : ''}
     ${queue(warnings.filter(a => a.type !== 'gap'), 'allPlans', 'next')}
-    ${later ? html`<p class="hint later">${plural(later, 'more spot')} to fill later on. <button class="link" data-act="gaps">Open the schedule</button></p>` : ''}</section>`;
+    ${later ? html`<p class="hint later">${plural(later, 'more spot')} to fill later on. <button class="link" data-act="gaps">Open the schedule</button></p>` : ''}`;
 }
 function deskItem(a) {
   const [art, text, act, id] = { empty: () => ['calendar', `${a.postName} has no shifts`, 'new-shift', a.postId], pending: () => ['letter', `${plural(a.count, 'application')} to review`, 'review-pending', ''] }[a.type]();
@@ -186,7 +192,7 @@ function postCard(r) {
       <span class="title">${tile(post)}<span><b>${post.name}</b>${post.location && html`<span>${icon('map-pin', 14)}${post.location}</span>`}</span></span>${focus ? chip(focus) : badge('none', 'No shifts')}
       ${focus ? html`${spots(focus.shift, focus)}<span class="num"><b>${live ? focus.present : focus.filled}<small>/${focus.needed}</small></b>${live ? 'here' : 'filled'}</span>` : ''}
       <span class="why">${r.reason}</span>
-      ${focus ? html`<span class="slot">${icon('clock', 14)}${live ? `Now, ${span(focus.shift.start, focus.shift.end)}` : `Next, ${when(focus.shift.start, focus.shift.end)}`}</span>` : ''}
+      ${focus ? html`<span class="slot">${icon('clock', 14)}${live ? `Now, ${span(focus.shift.start, focus.shift.end)}` : `Next, ${focus.shift.start - now < 18 * HOUR ? span(focus.shift.start, focus.shift.end) : when(focus.shift.start, focus.shift.end)}`}</span>` : ''}
       <span class="chev">${icon('chevron-down')}</span>
     </button>
     ${open ? html`<div class="body">${post.notes && html`<p class="note">${post.notes}</p>`}
@@ -251,18 +257,24 @@ function availability(p) {
   return a && b ? `${f(a)} to ${f(b)}` : a ? `From ${f(a)}` : b ? `Until ${f(b)}` : 'Whole event';
 }
 const STATUS = { pending: ['yellow', 'To review'], approved: ['green', 'Approved'], declined: ['none', 'Declined'] };
+/** Finished shifts waiting for stars, rated right in the list. */
+function rateList(q) {
+  const rows = [...new Set([...S.rating, ...toRate(S.ev).map(a => a.id)])].map(id => byId(S.ev.assignments, id)).filter(Boolean).map(a => ({ a, p: byId(S.ev.people, a.personId), s: byId(S.ev.shifts, a.shiftId) })).filter(r => `${r.p.name} ${r.p.email} ${r.p.phone}`.toLowerCase().includes(q));
+  return rows.length ? html`<ul class="panel rating">${rows.map(({ a, p, s }) => html`<li>${avatar(p.name, a.rating ? 'done' : '')}<div class="who col"><button class="link" data-act="person" data-id="${p.id}">${p.name}</button><span class="hint">${postOf(s).name}, ${when(s.start, s.end)}</span></div>${rateStars(a, s)}</li>`)}</ul><p class="hint">Volunteers see their average, not who rated them.</p>`
+    : html`<p class="calm good">${thing('star', 52)}${q ? 'Nobody matches.' : 'Every finished shift has its stars.'}</p>`;
+}
 function volunteers() {
   const { people, event } = S.ev, c = s => people.filter(p => p.status === s).length;
   const q = S.vq.toLowerCase();
   const list = people.filter(p => (S.vf === 'all' || p.status === S.vf) && `${p.name} ${p.email} ${p.phone}`.toLowerCase().includes(q))
     .sort((a, b) => (b.status === 'pending') - (a.status === 'pending') || a.name.localeCompare(b.name));
   const rate = toRate(S.ev).length, pend = list.filter(p => p.status === 'pending'), b = (act, i, label) => html`<button data-act="${act}">${icon(i, 18)}${label}</button>`;
-  return html`<div class="head page"><h1>Volunteers</h1><div class="row">${rate ? html`<button data-act="rate-all">${star(18)}Rate finished shifts<b class="n">${rate}</b></button>` : ''}${more('v-more', '', [event.applyOpen && b('copy-apply', 'copy', 'Copy application link'), b('import', 'upload', 'Import a list'), b('apply-open', event.applyOpen ? 'lock' : 'link', event.applyOpen ? 'Close applications' : 'Open applications')], { text: html`Invite${icon('chevron-down', 16)}` })}<button class="primary" data-act="new-person">${icon('user-plus', 18)}Add a volunteer</button></div></div>
+  return html`<div class="head page"><h1>Volunteers</h1><div class="row">${more('v-more', '', [event.applyOpen && b('copy-apply', 'copy', 'Copy application link'), b('import', 'upload', 'Import a list'), b('apply-open', event.applyOpen ? 'lock' : 'link', event.applyOpen ? 'Close applications' : 'Open applications')], { text: html`Invite${icon('chevron-down', 16)}` })}<button class="primary" data-act="new-person">${icon('user-plus', 18)}<span>Add<span class="wide-only"> a volunteer</span></span></button></div></div>
   <div class="tools"><div class="search">${icon('search', 18)}<input id="vq" type="search" aria-label="Search volunteers" placeholder="Search name, email or phone" value="${S.vq}" data-input="vq"></div>
-    <div class="seg" role="group" aria-label="Status">${[['all', 'All', people.length], ['pending', 'To review', c('pending')], ['approved', 'Approved', c('approved')], ['declined', 'Declined', c('declined')]].filter(([k, , n]) => n || k === 'all' || k === S.vf).map(([k, l, n]) => html`<button data-act="vf" data-id="${k}" aria-pressed="${S.vf === k}">${l} <small>${n}</small></button>`)}</div>
-    ${pend.length > 1 ? html`<button data-act="approve-all">${icon('check', 18)}Approve all ${pend.length}</button>` : ''}</div>
+    <div class="filters" role="group" aria-label="Show">${[['all', 'All', people.length], ['pending', 'To review', c('pending')], ['approved', 'Approved', c('approved')], ['declined', 'Declined', c('declined')], ['rate', 'To rate', rate]].filter(([k, , n]) => n || k === 'all' || k === S.vf).map(([k, l, n]) => html`<button class="f-${k}" data-act="vf" data-id="${k}" aria-pressed="${S.vf === k}"><b>${n}</b><span>${l}</span></button>`)}</div>
+    ${S.vf === 'pending' && pend.length > 1 ? html`<button data-act="approve-all">${icon('check', 18)}Approve all ${pend.length}</button>` : ''}</div>
   ${event.applyOpen ? '' : html`<p class="hint closed">${icon('lock', 16)} Applications are closed.</p>`}
-  ${list.length ? html`<div class="scroll"><table><thead><tr><th>Name</th><th>Prefers</th><th>Scheduled</th><th>Status</th></tr></thead><tbody>${list.map(p => {
+  ${S.vf === 'rate' ? rateList(q) : list.length ? html`<div class="scroll"><table><thead><tr><th>Name</th><th>Prefers</th><th>Scheduled</th><th>Status</th></tr></thead><tbody>${list.map(p => {
     const h = assignedHours(S.ev, p.id), [lvl, label] = STATUS[p.status];
     return html`<tr><td><div class="cell">${avatar(p.name)}<div><button class="link" data-act="person" data-id="${p.id}">${p.name}</button><div class="hint">${p.phone || p.email}</div></div></div></td><td data-l="Prefers">${prefName(p)}</td><td data-l="Scheduled" class="numc">${h ? `${+h.toFixed(1)} h` : '–'}</td>
       <td>${p.status === 'pending' ? html`<div class="row"><button class="sm primary" data-act="approve" data-id="${p.id}">Approve</button><button class="sm" data-act="decline" data-id="${p.id}">Decline</button></div>` : badge(lvl, label)}</td></tr>`;
@@ -390,10 +402,6 @@ function shiftPanel(id, replacing = null) {
       <footer class="row">${now >= shift.start && now < shift.end + HOUR ? more('longer', '', [15, 30, 60, 120].map(m => html`<button data-act="extend" data-id="${id}" data-min="${m}">${m < 60 ? `${m} min` : plural(m / 60, 'hour')} longer</button>`), { text: html`${icon('clock', 18)}Runs longer`, cls: 'up' }) : ''}<button class="sm" data-act="edit-shift" data-id="${id}">${icon('pencil', 16)}Edit shift</button>${more('s-more', 'More for this shift', [html`<button class="danger" data-act="del-shift" data-id="${id}">Delete shift</button>`], { cls: 'up' })}</footer>`;
   };
   openPanel(draw);
-}
-function ratePanel() {
-  const ids = toRate(S.ev).map(a => a.id); // stays the same while rating, so rows do not jump away
-  openPanel(() => html`${closeBtn}<h2>Rate finished shifts</h2><p class="hint">How did it go? Volunteers see their average, not who rated them.</p><ul class="roster">${ids.map(id => byId(S.ev.assignments, id)).filter(Boolean).map(a => { const p = byId(S.ev.people, a.personId), s = byId(S.ev.shifts, a.shiftId); return html`<li>${avatar(p.name)}<div class="who col"><b>${p.name}</b><span class="hint">${postOf(s).name}, ${when(s.start, s.end)}</span></div><div class="row">${rateStars(a, s)}</div></li>`; })}</ul><footer class="row"><button class="primary" data-act="close">Done</button></footer>`);
 }
 function personPanel(id) {
   let g = null;
@@ -558,12 +566,12 @@ const redraw = fn => (id, el) => { fn(id, el); render(); return false; };
 // Returning false means nothing changed on the server, so there is nothing to reload.
 const ACT = {
   rate: async (id, el) => { const a = byId(S.ev.assignments, id), n = +el.dataset.n; await api('POST', `/assignments/${id}/rating`, { stars: a.rating === n ? null : n }); },
-  'rate-all': () => { ratePanel(); return false; },
   report: async () => {
     const r = await reportDialog({ posts: S.ev.posts, send: x => api('POST', `/events/${S.ev.event.id}/incidents`, x) });
     if (!r) return false;
     toast('Problem logged on the dashboard');
   },
+  dash: redraw(k => { S.dash = k; }),
   flip: redraw(k => { S[k] = !S[k]; }),
   gaps: () => { S.only = true; go('schedule'); return false; },
   extend: async (id, el) => {
@@ -593,7 +601,8 @@ const ACT = {
   day: redraw(id => { S.day = +id; }),
   only: redraw(id => { S.only = id === '1'; }),
   bench: redraw(() => { S.bench = !S.bench; S.picked = null; S.pq = ''; }),
-  vf: redraw(id => { S.vf = id; }),
+  // Who is listed stays the same while rating, so rows do not jump away under the finger.
+  vf: redraw(id => { S.vf = id; S.rating = toRate(S.ev).map(a => a.id); }),
   pick: redraw(id => { S.picked = S.picked === +id ? null : +id; }),
   shift: id => { S.allFree = false; shiftPanel(+id); return false; },
   person: id => { personPanel(+id); return false; },

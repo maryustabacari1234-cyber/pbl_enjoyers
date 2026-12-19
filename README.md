@@ -63,7 +63,7 @@ The server enforces this: volunteers never get an organizer session, and every v
 
 A phone without battery: Schedule, open the shift, the three dots next to the name, Check in without a code.
 
-The dashboard answers two separate questions. **Current shift** lists what needs attention now, and the post cards show who is here. **Next shift** shows what is planned and where people are missing. A shift that is short is never an alarm: it says Waiting, then Filling up from the first check-in, then Running. Red is kept for people asking for help: an urgent alert during a shift, or a reported problem marked "Needs help now".
+The dashboard fits about one screen: the posts, and next to them one list at a time, Now or Next (on a phone and a tablet the posts are the third tab). **Now** lists what needs attention now, and the post cards show who is here. **Next** shows what is planned and where people are missing. A shift that is short is never an alarm: it says Waiting, then Filling up from the first check-in, then Running. Red is kept for people asking for help: an urgent alert during a shift, or a reported problem marked "Needs help now".
 
 ## Stars, places, badges and XP
 
@@ -73,7 +73,7 @@ A quiet second layer for volunteers; it never affects planning. Rules live in `s
 - **XP:** 50 per shift (up to 2 a day), 100 per completed event, 50 more for the first event, 30 once per event for the team challenge (everyone needed on a shift of two or more came). Five levels, at 0, 150, 500, 1200 and 2500 XP.
 - **No double or lost XP:** only verified shifts are stored; XP, badges and places are calculated from them. Correcting attendance corrects the XP. Deleting a shift or event later takes nothing away.
 - **Corrections:** open an ended shift and use Was here, or Was not here under the three dots.
-- **Stars:** after a finished shift an organizer gives 1 to 5 stars (Volunteers > Rate finished shifts, or in the shift). Volunteers see averages, not who rated.
+- **Stars:** after a finished shift an organizer gives 1 to 5 stars (Volunteers > To rate, or in the shift). Volunteers see averages, not who rated.
 - **Places:** points are the hours of each shift times its stars; a shift without stars counts as 3, and a third shift on one day adds no points. Per event and over all events.
 - **Team page:** lists every approved volunteer by first name and initial. Who turns off Show my place appears by name only.
 
@@ -101,9 +101,9 @@ Someone more than 30 minutes late to a shift under way counts as a spot to fill 
 
 ## Reporting a problem
 
-Volunteers press Report a problem on their Account page, organizers the same button next to Current shift. They choose a kind (injury or first aid, safety risk, supplies running out, something broken, lost person or item, something else), the post, a short description, and whether it needs help now.
+Volunteers press Report a problem on their Account page, organizers the same button under Now on the dashboard. They choose a kind (injury or first aid, safety risk, supplies running out, something broken, lost person or item, something else), the post, a short description, and whether it needs help now.
 
-- It appears under Current shift on the dashboard at once, with a pop-up for the organizers on any page. "Needs help now" is red and comes first, next to urgent staffing alerts.
+- It appears under Now on the dashboard at once, with a pop-up for the organizers on any page. "Needs help now" is red and comes first, next to urgent staffing alerts.
 - An organizer presses I'm on it, then Solved with a note of what was done. The reporter follows each step under Problems you reported, including the note.
 - Solved problems leave the dashboard and stay in History under Problems. Volunteers only ever see their own reports.
 
