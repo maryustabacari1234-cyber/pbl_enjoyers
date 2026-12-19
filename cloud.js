@@ -7,7 +7,7 @@
 import { openDb, COLUMNS } from './db.js';
 
 const KEEP = 300; // changes kept online for other copies to catch up; older copies load everything again
-const TABLES = ['users', 'sessions', 'events', 'posts', 'shifts', 'people', 'assignments', 'activity', 'contributions', 'profiles'];
+const TABLES = ['users', 'sessions', 'events', 'posts', 'shifts', 'people', 'assignments', 'activity', 'contributions', 'profiles', 'incidents', 'fill_rejections'];
 const OWN = {
   _changes: 'CREATE TABLE _changes (version INTEGER PRIMARY KEY, at INTEGER NOT NULL, statements TEXT NOT NULL)',
   _limits: 'CREATE TABLE _limits (key TEXT PRIMARY KEY, n INTEGER NOT NULL, until INTEGER NOT NULL)',
@@ -20,6 +20,10 @@ const TIDY = [
   'DELETE FROM assignments WHERE shift_id NOT IN (SELECT id FROM shifts) OR person_id NOT IN (SELECT id FROM people)',
   'UPDATE people SET preferred_post_id = NULL WHERE preferred_post_id NOT IN (SELECT id FROM posts)',
   'DELETE FROM sessions WHERE user_id NOT IN (SELECT id FROM users)',
+  'DELETE FROM incidents WHERE event_id NOT IN (SELECT id FROM events)',
+  'DELETE FROM fill_rejections WHERE event_id NOT IN (SELECT id FROM events)',
+  'UPDATE incidents SET post_id = NULL WHERE post_id NOT IN (SELECT id FROM posts)',
+  'UPDATE incidents SET person_id = NULL WHERE person_id NOT IN (SELECT id FROM people)',
 ];
 const big = v => (Number.isSafeInteger(v) ? BigInt(v) : v);
 const taken = e => /_changes\.version|SQLITE_BUSY|database is locked/.test(`${e?.code} ${e?.message}`);

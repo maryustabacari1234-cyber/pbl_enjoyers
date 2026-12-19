@@ -30,6 +30,13 @@ export const isPresent = a => !!a.checkedInAt && !a.checkedOutAt && !a.noShow;
 
 /** Reasons offered when something comes up. Shown to organizers only, never to other volunteers. */
 export const URGENT_REASONS = ['I am ill', 'Family emergency', 'Transport problem', 'Something else'];
+/** Problems on site that an organizer has to solve. [key, label, icon] */
+export const INCIDENT_KINDS = [
+  ['injury', 'Injury or first aid', 'heart'], ['safety', 'Safety risk', 'triangle-alert'], ['supplies', 'Supplies running out', 'inbox'],
+  ['broken', 'Something broken', 'settings-2'], ['lost', 'Lost person or item', 'search'], ['other', 'Something else', 'flag'],
+];
+export const kindOfIncident = key => INCIDENT_KINDS.find(k => k[0] === key) || INCIDENT_KINDS.at(-1);
+
 /** Someone raised an urgent alert for this assignment, so its spot is open again. */
 export const isUrgent = a => !!a.urgentAt;
 /** Shifts that need someone because of an urgent alert: not ended and still short. */
@@ -126,6 +133,11 @@ export function buildAlerts(state, now) {
       }
     }
   }
+  // Reported problems stay until an organizer marks them solved. "Needs help now" is red.
+  for (const i of state.incidents || []) {
+    if (i.status === 'solved') continue;
+    out.push({ key: `incident-${i.id}`, type: 'incident', level: i.urgent ? 'red' : 'yellow', incident: i, postId: i.postId, postName: state.posts.find(p => p.id === i.postId)?.name, at: i.at });
+  }
   if (now < state.event.end) {
     for (const p of state.posts) {
       if (!state.shifts.some(s => s.postId === p.id)) {
@@ -137,8 +149,9 @@ export function buildAlerts(state, now) {
   }
   const unrated = toRate(state).length;
   if (unrated) out.push({ key: 'rate', type: 'rate', level: 'none', count: unrated, at: Infinity });
-  // Urgent alerts come first: someone has just dropped out and the team has to react.
-  return out.sort((a, b) => (b.type === 'urgent') - (a.type === 'urgent') || byUrgency(a, b) || a.at - b.at);
+  // What needs someone right now comes first: a person who just dropped out, or a problem marked "needs help now".
+  const now_ = a => a.type === 'urgent' || (a.type === 'incident' && a.level === 'red');
+  return out.sort((a, b) => now_(b) - now_(a) || byUrgency(a, b) || a.at - b.at);
 }
 
 /**

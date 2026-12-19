@@ -28,8 +28,129 @@ const EYES = ['<circle cx="14" cy="18" r="2.2"/><circle cx="26" cy="18" r="2.2"/
 const line = d => `<path d="${d}" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/>`;
 const MOUTH = { happy: '<path d="M13 23.5h14q-1 7-7 7t-7-7z"/>', ok: line('M14.5 25q5.5 4.5 11 0'), worried: line('M15 28q5-4.5 10 0'), away: line('M16 26.5h8') };
 export const face = (seed, mood = 'ok') => { const h = hash(seed); return raw(`<svg class="mug c${h % 6} k${(h >>> 5) % 3}" viewBox="0 0 40 40" aria-hidden="true"><g fill="currentColor">${mood === 'away' ? line('M12 18h4.5') + line('M23.5 18h4.5') : EYES[(h >>> 9) % 3]}${MOUTH[mood]}</g></svg>`); };
+// The sign-in art tells its own headline once: the team arrives, the one open spot is filled and the worried face cheers up.
+// Afterwards the faces only blink now and then, follow the pointer with their eyes and look away while a password is typed.
+// The markup is the finished picture, the animations only lead up to it, so with reduced motion it simply shows.
 const crew = [['Ana', 'happy'], ['Bo', 'ok'], ['Cleo', 'happy'], ['Dan', 'ok'], ['Emi', 'happy'], ['Finn', 'worried'], ['Gia', 'happy'], ['Hugo', 'ok'], ['Iris', 'happy'], ['Jon', 'happy'], ['Kai', 'ok']];
-export const gateArt = (title, text) => html`<aside class="gate-art"><p class="brand">${mark()}<span>Volunteer desk</span></p><div class="crowd" aria-hidden="true">${crew.map(([n, m]) => face(n, m))}<i class="open"></i></div><div><h2>${title}</h2><p>${text}</p></div></aside>`;
+const EYE_X = [[14, 26], [14.5, 25.5], [16, 24]];
+const crewFace = (seed, mood, i) => {
+  const h = hash(seed), v = (h >>> 9) % 3, shut = EYE_X[v].map(x => line(`M${x - 2.6} 18.2q2.6 2.4 5.2 0`)).join('');
+  const mouth = mood === 'worried' ? `<g class="was">${MOUTH.worried}</g><g class="now">${MOUTH.happy}</g>` : MOUTH[mood];
+  return `<svg class="mug c${h % 6} k${(h >>> 5) % 3}" viewBox="0 0 40 40" aria-hidden="true"><g fill="currentColor"><g class="look"><g class="eyes">${EYES[v]}</g></g><g class="shut">${shut}</g>${mouth}</g></svg>`;
+};
+// Each face bounces to one shared beat, but with its own height and lean, and a step later the further it is from the top left,
+// so the crowd moves like one happy team rather than in lockstep. Its shadow stays on the ground.
+const HEIGHT = [18, 25, 15, 22, 17, 27, 20, 14, 24, 16, 21, 26], LEAN = [-3, 2, -2, 4, 3, -4, 2, -3, -2, 3, -4, 2];
+const cell = (i, inner, cls = '') => `<span class="cell ${cls}" style="--i:${i};--h:${HEIGHT[i]}px;--tw:${LEAN[i]}deg;--ph:${((i % 4) + Math.floor(i / 4)) * 85 + (i * 37) % 50}ms">${inner}</span>`;
+export const gateArt = (title, text) => html`<aside class="gate-art"><p class="brand">${mark()}<span>Volunteer desk</span></p><div class="crowd" aria-hidden="true">${raw(crew.map(([n, m], i) => cell(i, `<span class="jump">${crewFace(n, m, i)}</span>`)).join(''))}${raw(cell(11, `<i class="ring"></i><span class="jump"><span class="land">${crewFace('Lea', 'happy', 11)}</span></span>`, 'spot'))}</div><div><h2>${title}</h2><p>${text}</p></div></aside>`;
+
+// The faces are a small glockenspiel: each one rings its own note of a major pentatonic scale, so any order sounds right.
+const NOTES = [392, 440, 523.25, 587.33, 659.25, 783.99, 880, 1046.5, 1174.66, 1318.51, 1567.98, 1760];
+let audio = null;
+function chime(i, vol = 1, after = 0) {
+  if (!audio) {
+    audio = new AudioContext();
+    // A soft echo through a dull filter, so the notes ring out instead of stopping dead.
+    const out = audio.createGain(), echo = audio.createDelay(), back = audio.createGain(), dull = audio.createBiquadFilter();
+    out.gain.value = 0.16; echo.delayTime.value = 0.19; back.gain.value = 0.3; dull.frequency.value = 2400;
+    out.connect(audio.destination); out.connect(echo); echo.connect(dull); dull.connect(back); back.connect(echo); dull.connect(audio.destination);
+    audio.out = out;
+  }
+  if (audio.state === 'suspended') audio.resume();
+  const t = audio.currentTime + after;
+  // A bar of a glockenspiel: the note, then two quieter overtones that fade faster.
+  for (const [k, v, len] of [[1, 1, 1.8], [2.76, 0.3, 0.55], [5.4, 0.1, 0.25]]) {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = NOTES[i % NOTES.length] * k;
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(v * vol, t + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    o.connect(g); g.connect(audio.out); o.start(t); o.stop(t + len + 0.05);
+  }
+}
+const NOTE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13M9 9l12-2" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6" cy="18" r="3.2"/><circle cx="18" cy="16" r="3.2"/></svg>';
+
+/** The team cheers someone in. Resolves when the wave has passed. */
+export function cheer(root) {
+  const crowd = root.querySelector('.crowd');
+  return crowd?.cheer && crowd.getClientRects().length ? crowd.cheer() : Promise.resolve();
+}
+
+/** Brings the sign-in faces to life once they are on the page. Stops by itself when the page changes. */
+export function wireCrowd(root) {
+  const crowd = root.querySelector('.crowd');
+  if (!crowd || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const faces = [...crowd.querySelectorAll('.mug')], at = i => [i % 4, Math.floor(i / 4)];
+  let target = null, frame = 0, timer = 0, played = false;
+  const hop = (f, wait = 0) => setTimeout(() => { f.classList.remove('hop'); void f.getBoundingClientRect(); f.classList.add('hop'); }, wait);
+  // A wave from one face outwards: the nearer, the sooner. The clicked face rings out, the others answer softly.
+  const ripple = (from, sound) => {
+    const [x, y] = at(from);
+    faces.forEach((f, j) => {
+      const [u, v] = at(j), d = Math.hypot(u - x, v - y);
+      hop(f, d * 90);
+      if (sound) chime(j, j === from ? 1 : 0.2, d * 0.09);
+    });
+  };
+  const sing = f => {
+    const n = document.createElement('div'), r = f.getBoundingClientRect(), c = crowd.getBoundingClientRect();
+    n.innerHTML = NOTE; n.className = 'notes'; n.style.left = `${r.left - c.left + r.width * 0.62}px`; n.style.top = `${r.top - c.top}px`;
+    crowd.append(n); setTimeout(() => n.remove(), 1300);
+  };
+  crowd.addEventListener('pointerdown', e => {
+    const f = e.target.closest('.mug');
+    if (!f) return;
+    played = true; ripple(faces.indexOf(f), true); sing(f);
+  });
+  crowd.cheer = () => new Promise(done => {
+    faces.forEach((f, j) => { const [u, v] = at(j); hop(f, (u + v) * 70); });
+    if (played) [2, 4, 5, 7, 9, 10].forEach((n, k) => chime(n, 0.7, k * 0.07));
+    setTimeout(done, 700);
+  });
+  const aim = () => {
+    frame = 0;
+    for (const f of faces) {
+      const r = f.getBoundingClientRect(), dx = target ? target.x - (r.left + r.width / 2) : 0, dy = target ? target.y - (r.top + r.height / 2) : 0, d = Math.hypot(dx, dy) || 1, k = Math.min(1, d / 260);
+      f.style.setProperty('--lx', `${(dx / d * 2.4 * k).toFixed(2)}px`);
+      f.style.setProperty('--ly', `${(dy / d * 1.8 * k).toFixed(2)}px`);
+    }
+  };
+  const toward = p => { target = p; frame ||= requestAnimationFrame(aim); };
+  const move = e => { if (!crowd.isConnected) return stop(); toward({ x: e.clientX, y: e.clientY }); };
+  const away = () => toward(null);
+  const focus = e => {
+    if (!crowd.isConnected) return stop();
+    const el = e.target, r = el.getBoundingClientRect();
+    crowd.classList.toggle('shy', el.type === 'password');
+    if (el.matches('input, button')) toward({ x: r.left + Math.min(32, r.width / 2), y: r.top + r.height / 2 });
+  };
+  const blur = () => crowd.classList.remove('shy');
+  const blink = () => {
+    if (!crowd.isConnected) return stop();
+    if (!document.hidden && !crowd.classList.contains('shy')) {
+      const f = faces[Math.floor(Math.random() * faces.length)];
+      f.classList.remove('blink'); void f.getBoundingClientRect(); f.classList.add('blink');
+    }
+    timer = setTimeout(blink, 1600 + Math.random() * 2800);
+  };
+  function stop() {
+    clearTimeout(timer); cancelAnimationFrame(frame);
+    document.removeEventListener('pointermove', move); document.documentElement.removeEventListener('pointerleave', away);
+    document.removeEventListener('focusin', focus); document.removeEventListener('focusout', blur);
+  }
+  document.addEventListener('pointermove', move, { passive: true });
+  document.documentElement.addEventListener('pointerleave', away);
+  document.addEventListener('focusin', focus); document.addEventListener('focusout', blur);
+  faces.forEach(f => f.addEventListener('animationend', e => { if (['blink', 'hop'].includes(e.animationName)) f.classList.remove(e.animationName); }));
+  // The bouncing itself is CSS and starts once the open spot is filled. On top of it, now and then one face leaps for joy.
+  let leaps = 0;
+  const leap = () => {
+    if (!crowd.isConnected) return clearTimeout(leaps);
+    const f = faces[Math.floor(Math.random() * faces.length)];
+    if (!document.hidden && !f.classList.contains('hop')) hop(f);
+    leaps = setTimeout(leap, 1300 + Math.random() * 1700);
+  };
+  leaps = setTimeout(leap, 3800);
+  timer = setTimeout(blink, 4400);
+}
 
 // ---- time ----
 const T = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });

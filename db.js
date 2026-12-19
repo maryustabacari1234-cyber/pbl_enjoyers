@@ -52,6 +52,20 @@ CREATE TABLE IF NOT EXISTS contributions (
   shift_key TEXT NOT NULL, post TEXT NOT NULL, start INTEGER NOT NULL, ms INTEGER NOT NULL, on_time INTEGER NOT NULL, team INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS contributions_email ON contributions(email);
+-- Problems on site that an organizer has to solve, reported by a volunteer or an organizer.
+-- status: open (nobody yet), handling (an organizer is on it), solved.
+CREATE TABLE IF NOT EXISTS incidents (
+  id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  post_id INTEGER REFERENCES posts(id) ON DELETE SET NULL, kind TEXT NOT NULL, text TEXT NOT NULL, urgent INTEGER NOT NULL DEFAULT 0,
+  person_id INTEGER REFERENCES people(id) ON DELETE SET NULL, reporter TEXT NOT NULL, at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','handling','solved')), handler TEXT NOT NULL DEFAULT '', solved_at INTEGER, solution TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS incidents_event ON incidents(event_id, status);
+-- Plans an organizer rejected and volunteers who said no to a spot, so automatic filling never offers them again.
+CREATE TABLE IF NOT EXISTS fill_rejections (
+  event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE, sig TEXT NOT NULL, at INTEGER NOT NULL, by TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (event_id, sig)
+);
 CREATE TABLE IF NOT EXISTS profiles (email TEXT PRIMARY KEY, ranked INTEGER NOT NULL DEFAULT 1, showcase TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS activity_event ON activity(event_id, id);
 CREATE INDEX IF NOT EXISTS assignments_person ON assignments(person_id);
@@ -75,6 +89,10 @@ export const COLUMNS = [
   ['contributions', 'rating', 'INTEGER'],
   ['events', 'meet', "TEXT NOT NULL DEFAULT ''"], ['events', 'contact', "TEXT NOT NULL DEFAULT ''"],
   ['events', 'contact_phone', "TEXT NOT NULL DEFAULT ''"], ['events', 'bring', "TEXT NOT NULL DEFAULT ''"],
+  ['events', 'fill_mode', "TEXT NOT NULL DEFAULT 'off'"],        // automatic filling: off, suggest, auto (see shared/planner.js)
+  ['assignments', 'placed_by', "TEXT NOT NULL DEFAULT ''"],       // 'auto' or 'suggested' when the planner put them there
+  ['assignments', 'ack', 'INTEGER NOT NULL DEFAULT 1'],           // 0 until a volunteer placed by the planner says they will come
+  ['assignments', 'moved_from', 'INTEGER'],                       // the shift a swap moved them from
 ];
 
 export function openDb(file) {
@@ -130,7 +148,8 @@ export function openDb(file) {
       FROM people WHERE event_id = ? ORDER BY name COLLATE NOCASE`, eventId);
     const assignments = db.all(`SELECT a.id, a.shift_id AS shiftId, a.person_id AS personId,
       a.checked_in_at AS checkedInAt, a.checked_out_at AS checkedOutAt, a.no_show AS noShow, a.created, a.wants_cover AS wantsCover, a.rating,
-      a.urgent_at AS urgentAt, a.urgent_reason AS urgentReason, a.urgent_by AS urgentBy
+      a.urgent_at AS urgentAt, a.urgent_reason AS urgentReason, a.urgent_by AS urgentBy,
+      a.placed_by AS placedBy, a.ack, a.moved_from AS movedFrom
       FROM assignments a JOIN people p ON p.id = a.person_id WHERE p.event_id = ? ORDER BY a.id`, eventId);
     const busy = db.all(`SELECT me.id AS personId, s.start, s.end, po.name || ' (' || e.name || ')' AS label
       FROM people me JOIN people other ON other.email = me.email AND other.event_id <> me.event_id
@@ -139,9 +158,14 @@ export function openDb(file) {
       WHERE me.event_id = ? AND s.end > ? AND s.start < ?`, eventId, e.start, e.end);
     for (const p of people) p.busy = busy.filter(b => b.personId === p.id).map(({ start, end, label }) => ({ start, end, label }));
     return {
-      event: { id: e.id, name: e.name, location: e.location, start: e.start, end: e.end, slug: e.slug, applyOpen: !!e.apply_open, selfSignup: !!e.self_signup, info: e.info, meet: e.meet, contact: e.contact, contactPhone: e.contact_phone, bring: e.bring },
+      event: { id: e.id, name: e.name, location: e.location, start: e.start, end: e.end, slug: e.slug, applyOpen: !!e.apply_open, selfSignup: !!e.self_signup, fillMode: e.fill_mode, info: e.info, meet: e.meet, contact: e.contact, contactPhone: e.contact_phone, bring: e.bring },
       posts, shifts, people,
-      assignments: assignments.map(a => ({ ...a, noShow: !!a.noShow, wantsCover: !!a.wantsCover })),
+      assignments: assignments.map(a => ({ ...a, noShow: !!a.noShow, wantsCover: !!a.wantsCover, ack: !!a.ack })),
+      fillRejections: db.all('SELECT sig FROM fill_rejections WHERE event_id = ?', eventId).map(r => r.sig),
+      // What automatic filling did lately, for the organizers to see.
+      autoNews: db.all("SELECT id, at, text FROM activity WHERE event_id = ? AND kind = 'auto' AND at > ? ORDER BY id DESC LIMIT 20", eventId, Date.now() - 12 * 3600_000),
+      incidents: db.all(`SELECT id, post_id AS postId, kind, text, urgent, person_id AS personId, reporter, at, status, handler, solved_at AS solvedAt, solution
+        FROM incidents WHERE event_id = ? ORDER BY at DESC`, eventId).map(i => ({ ...i, urgent: !!i.urgent })),
     };
   };
 

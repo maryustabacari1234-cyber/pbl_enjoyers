@@ -5,7 +5,8 @@ import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypt
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { extname, join, sep } from 'node:path';
 import { openDb } from './db.js';
-import { HOUR, EARLY, MIN, SOON, URGENT_REASONS, checkAssign, candidates, findClash, phase, covers, isPresent, dueAt, urgentShifts } from './shared/rules.js';
+import { FILL_MODES, plan, allOptions, pairKey } from './shared/planner.js';
+import { HOUR, EARLY, MIN, SOON, URGENT_REASONS, INCIDENT_KINDS, kindOfIncident, checkAssign, candidates, findClash, phase, covers, isPresent, dueAt, urgentShifts } from './shared/rules.js';
 import { progress, ranking, verified, SHOWCASE, STARS } from './shared/rewards.js';
 import { plain } from './shared/csv.js';
 
@@ -151,6 +152,60 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     db.log(st.event.id, by, 'attendance', `raised an urgent alert: ${person.name} ${left ? 'had to leave' : 'cannot come to'} ${post.name}, ${span(shift)} (${text})`, post.id);
     return { changed: st.event.id };
   }
+  /** A problem on site for the organizers to solve. Anyone on the event may report one. */
+  function reportIncident(st, body, personId, reporter) {
+    const kind = String(body.kind ?? ''), text = String(body.text ?? '').trim().slice(0, 500), postId = body.postId ? Number(body.postId) : null;
+    need(INCIDENT_KINDS.some(k => k[0] === kind), 'Choose what kind of problem it is');
+    need(text.length >= 3, 'Describe the problem in a few words');
+    need(!postId || pick(st.posts, postId), 'Post not found');
+    const id = db.insert('INSERT INTO incidents (event_id, post_id, kind, text, urgent, person_id, reporter, at) VALUES (?,?,?,?,?,?,?,?)',
+      st.event.id, postId, kind, text, body.urgent === true ? 1 : 0, personId, reporter, Date.now());
+    const where = postId ? ` at ${pick(st.posts, postId).name}` : '';
+    db.log(st.event.id, reporter, 'incident', `reported ${body.urgent === true ? 'an urgent problem' : 'a problem'}${where}: ${kindOfIncident(kind)[1]}. ${text}`, postId);
+    return { id, changed: st.event.id };
+  }
+  // ---- automatic filling (shared/planner.js) ----
+  /** Carries out one planned change. Everyone placed by it is asked to confirm in their own app. */
+  function applyOption(st, option, by, how) {
+    const now = Date.now(), lines = [];
+    for (const s of option.steps) {
+      const person = pick(st.people, s.personId), to = pick(st.shifts, s.shiftId), post = pick(st.posts, to.postId);
+      if (s.kind === 'move') {
+        const from = pick(st.shifts, s.fromShiftId);
+        db.run('DELETE FROM assignments WHERE id = ?', s.assignmentId);
+        lines.push(`${person.name} moves from ${pick(st.posts, from.postId).name}, ${span(from)} to ${post.name}, ${span(to)}`);
+      } else if (s.kind === 'replace') {
+        // As with a manual Replace once a shift is under way: the record that they did not come is kept, and Undo restores it.
+        const late = pick(st.assignments, s.replaceId);
+        db.run('UPDATE assignments SET no_show = 1 WHERE id = ?', late.id);
+        lines.push(`${person.name} replaces ${pick(st.people, late.personId).name}, who did not arrive, at ${post.name}, ${span(to)}`);
+      } else lines.push(`${person.name} takes ${post.name}, ${span(to)}`);
+      db.run('INSERT INTO assignments (shift_id, person_id, created, placed_by, ack, moved_from) VALUES (?,?,?,?,0,?)', to.id, person.id, now, how, s.kind === 'move' ? s.fromShiftId : null);
+    }
+    const target = pick(st.shifts, option.steps[0].shiftId);
+    db.log(st.event.id, by, how === 'auto' ? 'auto' : 'schedule', `${how === 'auto' ? 'filled a gap' : 'approved a suggested change'}: ${lines.join('; ')}. Why: ${option.why.slice(0, 3).join(', ') || 'free at that time'}`, target.postId);
+  }
+  /** Fills urgent gaps by itself when the event allows it. Returns whether anything changed. */
+  function autoFill(eventId) {
+    const st = db.state(eventId), now = Date.now();
+    if (!st || st.event.fillMode !== 'auto' || now >= st.event.end) return false;
+    let done = false;
+    for (const row of plan(st, now, { urgentOnly: true })) {
+      if (!row.option) continue;
+      // Re-check against the database as it is now: an earlier change in this run may have used someone.
+      const fresh = db.state(eventId), again = allOptions(fresh, pick(fresh.shifts, row.shift.id), now).find(o => o.sig === row.option.sig);
+      if (!again) continue;
+      applyOption(fresh, again, 'Automatic filling', 'auto');
+      done = true;
+    }
+    return done;
+  }
+  /** After a change, or once a minute: let automatic filling act, then tell the open pages. */
+  async function settle(eventId) {
+    try {
+      if (await save(() => autoFill(eventId))) changed(eventId);
+    } catch (e) { console.error('automatic filling', e); }
+  }
   const insideEvent = (st, r) => need(r.start >= st.event.start && r.end <= st.event.end, 'The shift must be within the event times');
 
   // ---- accounts ----
@@ -191,11 +246,12 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
   const INFO = [['info', 'info', 'Good to know', 4000], ['meet', 'meet', 'Where to go first', 200], ['contact', 'contact', 'Contact person', 120], ['contactPhone', 'contact_phone', 'Contact phone', 40], ['bring', 'bring', 'What to bring', 500]];
   const saveInfo = (id, e) => db.run(`UPDATE events SET ${INFO.map(([, col]) => `${col} = ?`).join(', ')} WHERE id = ?`, ...INFO.map(([k]) => e[k]), id);
   const eventBody = (b, old = { info: '', meet: '', contact: '', contactPhone: '', bring: '', selfSignup: true }) => ({ name: str(b.name, 'Event name'), location: str(b.location, 'Location', { optional: true }), ...range(b),
-    ...Object.fromEntries(INFO.map(([k, , label, max]) => [k, b[k] === undefined ? old[k] : str(b[k], label, { optional: true, max })])), selfSignup: typeof b.selfSignup === 'boolean' ? b.selfSignup : old.selfSignup });
+    ...Object.fromEntries(INFO.map(([k, , label, max]) => [k, b[k] === undefined ? old[k] : str(b[k], label, { optional: true, max })])), selfSignup: typeof b.selfSignup === 'boolean' ? b.selfSignup : old.selfSignup,
+    fillMode: b.fillMode === undefined ? old.fillMode || 'off' : (need(Object.hasOwn(FILL_MODES, b.fillMode), 'Choose how automatic filling works'), b.fillMode) });
   route('GET', '/api/events', () => db.all('SELECT id, name, location, start, end FROM events ORDER BY start DESC'));
   route('POST', '/api/events', c => {
     const e = eventBody(c.body);
-    const id = db.insert('INSERT INTO events (name, location, start, end, slug, self_signup) VALUES (?,?,?,?,?,?)', e.name, e.location, e.start, e.end, token(9), e.selfSignup ? 1 : 0);
+    const id = db.insert('INSERT INTO events (name, location, start, end, slug, self_signup, fill_mode) VALUES (?,?,?,?,?,?,?)', e.name, e.location, e.start, e.end, token(9), e.selfSignup ? 1 : 0, e.fillMode);
     saveInfo(id, e);
     db.log(id, c.user.name, 'event', `created the event ${e.name}`);
     return { id };
@@ -210,7 +266,8 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     } else {
       const e = eventBody(c.body, st.event);
       need(st.shifts.every(s => s.start >= e.start && s.end <= e.end), 'Some shifts fall outside these times. Move those shifts first.', 409);
-      db.run('UPDATE events SET name = ?, location = ?, start = ?, end = ?, self_signup = ? WHERE id = ?', e.name, e.location, e.start, e.end, e.selfSignup ? 1 : 0, id);
+      db.run('UPDATE events SET name = ?, location = ?, start = ?, end = ?, self_signup = ?, fill_mode = ? WHERE id = ?', e.name, e.location, e.start, e.end, e.selfSignup ? 1 : 0, e.fillMode, id);
+      if (e.fillMode !== st.event.fillMode) db.log(id, c.user.name, 'event', `set automatic filling to: ${FILL_MODES[e.fillMode]}`);
       saveInfo(id, e);
       if (e.selfSignup !== st.event.selfSignup) db.log(id, c.user.name, 'event', `${e.selfSignup ? 'let volunteers choose' : 'stopped volunteers choosing'} their own shifts`);
       db.log(id, c.user.name, 'event', `updated the event details: ${e.name}, ${span(e)}`);
@@ -419,6 +476,7 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     const { st, a, shift, post, person } = ofAssignment(c.p.id);
     need(!a.checkedInAt, 'Attendance is already recorded. Undo the check-in first.', 409);
     db.run('DELETE FROM assignments WHERE id = ?', a.id);
+    db.run('INSERT OR IGNORE INTO fill_rejections (event_id, sig, at, by) VALUES (?,?,?,?)', st.event.id, pairKey(person.id, shift.id), Date.now(), c.user.name);
     db.log(st.event.id, c.user.name, 'schedule', `removed ${person.name} from ${post.name}, ${span(shift)}`, post.id);
     return { changed: st.event.id };
   });
@@ -459,6 +517,44 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     }
     db.record(a.id);
     db.log(st.event.id, c.user.name, 'attendance', `${text} ${post.name}, ${span(shift)}`, post.id);
+    return { changed: st.event.id };
+  });
+  // The organizer page asks for a run too, so filling also happens where no server runs between requests.
+  route('POST', '/api/events/:id/autofill', c => ({ changed: autoFill(stateOf(c.p.id).event.id) ? Number(c.p.id) : null }));
+  route('POST', '/api/events/:id/fill-plan', c => {
+    const st = stateOf(c.p.id), shift = pick(st.shifts, c.body.shiftId), sig = String(c.body.sig ?? '');
+    need(shift, 'Shift not found', 404);
+    if (c.body.answer === 'reject') {
+      db.run('INSERT OR IGNORE INTO fill_rejections (event_id, sig, at, by) VALUES (?,?,?,?)', st.event.id, sig, Date.now(), c.user.name);
+      return { changed: st.event.id };
+    }
+    need(c.body.answer === 'approve', 'Approve or reject the change');
+    const option = allOptions(st, shift, Date.now()).find(o => o.sig === sig);
+    need(option, 'This change is no longer possible: someone changed the plan meanwhile. Here is a fresh suggestion.', 409);
+    applyOption(st, option, c.user.name, 'suggested');
+    return { changed: st.event.id };
+  });
+  route('POST', '/api/events/:id/incidents', c => reportIncident(stateOf(c.p.id), c.body, null, c.user.name));
+  route('POST', '/api/incidents/:id', c => {
+    const st = ownerOf('SELECT event_id AS e FROM incidents WHERE id = ?', c.p.id, 'Problem'), i = pick(st.incidents, c.p.id), now = Date.now();
+    const what = `${kindOfIncident(i.kind)[1]}${i.postId ? ` at ${pick(st.posts, i.postId)?.name}` : ''}`;
+    switch (c.body.action) {
+      case 'take':
+        need(i.status !== 'solved', 'This problem is already solved', 409);
+        db.run("UPDATE incidents SET status = 'handling', handler = ? WHERE id = ?", c.user.name, i.id);
+        db.log(st.event.id, c.user.name, 'incident', `is handling the problem: ${what}`, i.postId); break;
+      case 'solve': {
+        need(i.status !== 'solved', 'This problem is already solved', 409);
+        const note = String(c.body.note ?? '').trim().slice(0, 300);
+        db.run("UPDATE incidents SET status = 'solved', handler = ?, solved_at = ?, solution = ? WHERE id = ?", i.handler || c.user.name, now, note, i.id);
+        db.log(st.event.id, c.user.name, 'incident', `solved the problem: ${what}${note ? `. ${note}` : ''}`, i.postId); break;
+      }
+      case 'reopen':
+        need(i.status === 'solved', 'This problem is still open', 409);
+        db.run("UPDATE incidents SET status = ?, solved_at = NULL, solution = '' WHERE id = ?", i.handler ? 'handling' : 'open', i.id);
+        db.log(st.event.id, c.user.name, 'incident', `reopened the problem: ${what}`, i.postId); break;
+      default: need(false, 'Unknown action');
+    }
     return { changed: st.event.id };
   });
   route('POST', '/api/assignments/:id/urgent', c => raiseUrgent(ofAssignment(c.p.id), c.body, c.user.name));
@@ -544,9 +640,12 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
           return { name: me ? p.name : shortName(p.name), me, here: isPresent(a), ...(cover ? { cover: a.id, why: me ? null : refusal(st, person, s, now, a.id) } : {}) }; }),
       };
     });
+    out.reports = st.incidents.filter(i => i.personId === person.id).map(({ id, postId, kind, text, urgent, at, status, handler, solution, solvedAt }) =>
+      ({ id, postId, kind, text, urgent, at, status, handler: handler.split(/\s+/)[0], solution, solvedAt }));
     out.shifts = st.assignments.filter(a => a.personId === person.id && !a.noShow && !a.urgentAt).map(a => {
       const s = pick(st.shifts, a.shiftId), p = pick(st.posts, s.postId);
-      return { id: a.id, shiftId: s.id, postId: p.id, start: s.start, end: s.end, post: p.name, location: p.location, notes: p.notes, in: !!a.checkedInAt, out: !!a.checkedOutAt, cover: a.wantsCover };
+      return { id: a.id, shiftId: s.id, postId: p.id, start: s.start, end: s.end, post: p.name, location: p.location, notes: p.notes, in: !!a.checkedInAt, out: !!a.checkedOutAt, cover: a.wantsCover,
+        placed: !a.ack && a.placedBy ? { movedFrom: a.movedFrom ? (({ start, end, postId }) => ({ start, end, post: pick(st.posts, postId).name }))(pick(st.shifts, a.movedFrom) || {}) : null } : null };
     }).sort((x, y) => x.start - y.start);
     return out;
   }, true);
@@ -563,8 +662,36 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     // Close to the start a quiet cancel would leave a hole nobody notices: it has to be an urgent alert.
     need(shift.start - Date.now() > SOON, 'Your shift starts soon. Use "Something came up" so the organizers are alerted.', 409);
     db.run('DELETE FROM assignments WHERE id = ?', a.id);
+    db.run('INSERT OR IGNORE INTO fill_rejections (event_id, sig, at, by) VALUES (?,?,?,?)', st.event.id, pairKey(person.id, shift.id), Date.now(), person.name);
     db.log(st.event.id, person.name, 'schedule', `can no longer work ${post.name}, ${span(shift)}`, post.id);
     return { changed: st.event.id };
+  }, true);
+  // Placed by automatic filling or an approved suggestion: the volunteer says yes, or no and the spot is offered to the next best.
+  route('POST', '/api/public/pass/:token/placed', c => {
+    const { st, person } = byToken(c.p.token), a = pick(st.assignments, c.body.id);
+    need(a && a.personId === person.id && !a.ack, 'There is nothing to answer here', 404);
+    const shift = pick(st.shifts, a.shiftId), post = pick(st.posts, shift.postId);
+    if (c.body.answer === 'yes') {
+      db.run('UPDATE assignments SET ack = 1 WHERE id = ?', a.id);
+      db.log(st.event.id, person.name, 'schedule', `confirmed ${post.name}, ${span(shift)}`, post.id);
+      return { changed: st.event.id };
+    }
+    need(c.body.answer === 'no', 'Answer yes or no');
+    need(!a.checkedInAt, 'You have already checked in for this shift', 409);
+    db.run('DELETE FROM assignments WHERE id = ?', a.id);
+    db.run('INSERT OR IGNORE INTO fill_rejections (event_id, sig, at, by) VALUES (?,?,?,?)', st.event.id, pairKey(person.id, shift.id), Date.now(), person.name);
+    // Moved here by a swap: back to the old shift if that spot is still there.
+    const back = a.movedFrom && pick(st.shifts, a.movedFrom), after = db.state(st.event.id);
+    const home = back && !checkAssign(after, pick(after.people, person.id), pick(after.shifts, back.id), Date.now()).blocks.length;
+    if (home) db.run('INSERT INTO assignments (shift_id, person_id, created) VALUES (?,?,?)', back.id, person.id, Date.now());
+    db.log(st.event.id, person.name, 'schedule', `cannot take ${post.name}, ${span(shift)}${home ? `, and is back on ${pick(st.posts, back.postId).name}, ${span(back)}` : ''}`, post.id);
+    return { changed: st.event.id };
+  }, true);
+  route('POST', '/api/public/pass/:token/incidents', c => {
+    const { st, person } = byToken(c.p.token);
+    need(person.status === 'approved', 'The organizers have not approved you for this event', 403);
+    limit(`incident:${person.id}`, 20);
+    return reportIncident(st, c.body, person.id, person.name);
   }, true);
   route('POST', '/api/public/pass/:token/urgent', c => {
     const { st, person } = byToken(c.p.token), a = pick(st.assignments, c.body.id);
@@ -655,7 +782,7 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     res.end(data || await readFile(join(ROOT, 'public/index.html')));
   }
 
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
@@ -686,7 +813,7 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
         if (req.method === 'GET') return json(res, 200, r.fn(ctx));
         ctx.body = await readBody(req, url.pathname.endsWith('/import') ? 3_000_000 : undefined);
         const { changed: id, ...out } = await save(() => r.fn(ctx));
-        if (id) changed(id);
+        if (id) { changed(id); await settle(id); }
         return json(res, 200, out);
       }
       need(false, 'Not found', 404);
@@ -697,6 +824,15 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
       json(res, known ? e.code : 500, { error: known ? e.message : 'Something went wrong. Please try again.', ...(e.extra || {}) });
     }
   });
+  // Gaps also turn urgent just by time passing, so while the server runs it looks once a minute.
+  server.tick = async () => {
+    if (db.shared) await db.sync();
+    for (const { id } of db.all("SELECT id FROM events WHERE fill_mode = 'auto' AND end > ?", Date.now())) await settle(id);
+  };
+  let ticker = null;
+  server.on('listening', () => { ticker = setInterval(() => server.tick().catch(e => console.error('automatic filling', e)), 60_000); ticker.unref(); });
+  server.on('close', () => clearInterval(ticker));
+  return server;
 }
 
 /** PUBLIC_URL, or this computer's address on the local network when the app accepts other devices. */

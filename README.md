@@ -75,6 +75,24 @@ Anyone can raise an urgent alert when a volunteer suddenly cannot come or has to
 - The alert clears by itself once the spot is filled or the shift ends. Undo next to the person takes back an alert raised by mistake.
 - Within 2 hours of the start, or once the shift has begun, a quiet "I can't come" is no longer possible: the volunteer has to raise the alert, so a gap never goes unnoticed.
 
+## Automatic filling
+
+Each event can fill open spots by itself. Under Edit event, Automatic filling, choose:
+
+- **Off**: you fill gaps yourself.
+- **Suggest changes for me to approve**: the dashboard shows the best volunteer for every open spot, with the reasons. Approve it, or press Another option for the next best.
+- **Fill urgent gaps by itself, suggest the rest**: gaps under way or starting within 2 hours are filled at once and you are told. Later gaps wait for your approval.
+
+Someone more than 30 minutes late to a shift under way counts as a spot to fill too: they are replaced, and Undo restores them if they still turn up. When nobody is free, it proposes swaps: someone planned for a later shift moves over and a free volunteer takes their place. Placed volunteers confirm in their app or say they can't, and then the next best is found. How the algorithm works, and why it is built as a constraint programming search, is in [docs/automatic-filling.md](docs/automatic-filling.md).
+
+## Reporting a problem
+
+Volunteers press Report a problem on their Account page, organizers the same button above the Action center. They choose a kind (injury or first aid, safety risk, supplies running out, something broken, lost person or item, something else), the post, a short description, and whether it needs help now.
+
+- It appears in the Action center at once, with a pop-up for the organizers on any page. "Needs help now" is red and comes first, next to urgent staffing alerts.
+- An organizer presses I'm on it, then Solved with a note of what was done. The reporter follows each step under Problems you reported, including the note.
+- Solved problems leave the dashboard and stay in History under Problems. Volunteers only ever see their own reports.
+
 ## How the status colours work
 
 Rules live in `shared/rules.js`, used by both the server and the browser.

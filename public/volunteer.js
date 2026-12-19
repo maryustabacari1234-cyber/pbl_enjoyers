@@ -6,6 +6,8 @@ import { badgeOf, bar, date, levelCard, medal, shown, star, stars, stats } from 
 import { BADGES, UNRATED, LEVELS, SHIFTS_PER_DAY, SHOWCASE, XP } from '/shared/rewards.js';
 import { SOON } from '/shared/rules.js';
 import { urgentDialog } from './urgent.js';
+import { reportDialog, reportState } from './incident.js';
+import { kindOfIncident } from '/shared/rules.js';
 import { icon } from './icons.js';
 
 const app = $('#app');
@@ -60,8 +62,17 @@ export async function passPage(token) {
     return { me, swap, kind: me ? 'mine' : free && s.urgent ? 'urgent' : swap ? 'swap' : free ? 'free' : 'other' };
   }
   const helpable = () => p.calendar.filter(s => view(s).kind === 'swap');
+  /** The post this volunteer is at now, or will be next: the most likely place of a problem they report. */
+  const herePost = () => (p.shifts.find(x => x.in) || p.shifts.find(x => x.end > Date.now()))?.postId ?? null;
+  const reports = () => html`<section class="panel report-bar"><span class="disc">${icon('flag', 20)}</span><div class="txt"><b>See a problem?</b><span>An injury, a safety risk, supplies running out. Tell the organizers.</span></div><button data-do="report">${icon('flag', 18)}Report a problem</button></section>
+    ${p.reports?.length ? html`<section><h2>Problems you reported</h2><ul class="panel reports">${p.reports.map(r => { const [si, st, sc] = reportState(r), k = kindOfIncident(r.kind), at = p.posts.find(x => x.id === r.postId);
+      return html`<li><span class="disc">${icon(k[2], 18)}</span><div class="txt"><b>${k[1]}${at ? ` at ${at.name}` : ''}${r.urgent ? html` <span class="sig red">${icon('octagon-alert', 12)}<span class="w">Now</span></span>` : ''}</b><span>${r.text}</span><span class="rstate ${sc}">${icon(si, 16)}${st}</span></div><time>${clock(r.at)}</time></li>`; })}</ul></section>` : ''}`;
   const urgentCalls = () => p.calendar.filter(s => view(s).kind === 'urgent').sort((a, b) => a.start - b.start);
   /** A red call for help at the top of Account and Calendar, while a spot opened by an urgent alert is still empty. */
+  // Placed by automatic filling or an organizer's approved suggestion: they say whether they can come.
+  const placedBanner = () => p.shifts.filter(x => x.placed && x.end > Date.now()).map(x => { const from = x.placed.movedFrom;
+    return html`<section class="placed-call" role="status"><span class="disc">${icon('user-check', 22)}</span><div class="txt"><b>${from ? `You have been moved to ${x.post}` : `You have been added to ${x.post}`}</b><span>${when(x.start, x.end)}${x.location ? `, ${x.location}` : ''}. ${from?.post ? `Instead of ${from.post}, ${when(from.start, from.end)}, so both spots are covered.` : 'A spot opened and you were the best fit.'} Can you come?</span></div>
+      <div class="row"><button class="primary" data-do="placed-yes" data-id="${x.id}">I'll be there</button><button data-do="placed-no" data-id="${x.id}">I can't</button></div></section>`; });
   const urgentBanner = () => urgentCalls().map(s => { const x = p.posts[postAt(s.postId)], live = s.start <= Date.now();
     return html`<section class="urgent-call" role="status"><span class="disc">${icon('octagon-alert', 22)}</span><div class="txt"><b>${x.name} needs someone ${live ? 'now' : 'urgently'}</b><span>${when(s.start, s.end)}${x.location ? `, ${x.location}` : ''}. Someone could not come.</span></div><button class="primary" data-do="take" data-id="${s.id}">I can go</button></section>`; });
   const ownActions = x => (x.out || x.end <= Date.now() ? '' : x.in || x.start - Date.now() <= SOON
@@ -91,9 +102,10 @@ export async function passPage(token) {
       const free = p.calendar.some(s => view(s).kind === 'free');
       const pick = html`<a class="btn ${n ? '' : 'primary'}" href="#calendar">${icon('calendar-plus', 18)}${free ? 'Choose a shift' : 'Open the calendar'}</a>`;
       return html`<section class="hero"><div class="say">${face(p.name, 'happy')}<div><p class="when">${p.event.name}</p><h1>${!n ? 'You have no shifts yet' : n.in ? `You are at ${n.post}` : n.start <= now ? `${n.post} is waiting for you` : `${n.post} in ${duration(n.start - now)}`}</h1></div></div>${pick}</section>
-        ${urgentBanner()}
+        ${placedBanner()}${urgentBanner()}
         ${next.length ? html`<section><h2>My shifts</h2><div class="cards">${next.map(x => html`<article class="panel vcard"><h3 class="named" style="margin:0">${named(x.postId)}</h3><p class="slot">${icon('clock', 16)}${when(x.start, x.end)}</p>${x.location && html`<p class="slot">${icon('map-pin', 16)}${x.location}</p>`}${x.notes && html`<p class="hint">${x.notes}</p>`}${ownState(x)}${ownActions(x)}</article>`)}</div></section>` : ''}
         ${help.length ? html`<section><h2>Can you help someone?</h2><div class="cards">${help.slice(0, 4).map(s => html`<article class="panel vcard"><h3 class="named" style="margin:0">${named(s.postId)}</h3><p class="slot">${icon('clock', 16)}${when(s.start, s.end)}</p><div class="row"><button class="primary" data-do="open" data-id="${s.id}">Take over from ${view(s).swap.name}</button></div></article>`)}</div></section>` : ''}
+        ${reports()}
         ${progressCard()}
         ${settings()}`;
     },
@@ -123,7 +135,7 @@ export async function passPage(token) {
       const cols = onlyFree ? p.posts.filter(x => good.some(s => s.postId === x.id)) : p.posts;
       return html`<div class="head page" style="margin:0"><h1>Calendar</h1>${daySwitch(days, key, now, day, (d, on, label) => html`<button data-do="day" data-id="${d}" aria-pressed="${on}">${label}</button>`)}
           ${p.event.selfSignup ? html`<div class="calbar"><button class="tog" data-do="free" aria-pressed="${onlyFree}"><i class="av open" aria-hidden="true"></i>Free for me<b>${good.length}</b></button></div>` : ''}</div>
-        ${urgentBanner()}
+        ${placedBanner()}${urgentBanner()}
         <div>${!p.posts.length || !all.length ? html`<p class="calm">${face(p.name)}No shifts are planned for this day yet.</p>` : onlyFree && !good.length ? html`<p class="calm">${face(p.name, 'happy')}Nothing is free for you on this day.</p>`
           : calendar({ event: p.event, key, all, shown, posts: cols, now, block, head: x => html`${tile(x.name, postAt(x.id))}<b>${x.name}</b>` })}
         <ul class="key" aria-hidden="true"><li><span class="sig mine">${icon('check', 14)}</span>Your shift</li>${p.event.selfSignup ? html`<li><span class="sig red">${icon('octagon-alert', 14)}</span>Needed urgently</li><li><span class="sig free">${icon('plus', 14)}</span>Free spot for you</li><li><span class="sig swap">${icon('repeat-2', 14)}</span>Wants a replacement</li>` : ''}<li><i class="av here"></i>Here</li></ul></div>`;
@@ -220,6 +232,10 @@ export async function passPage(token) {
     take: async id => { await send('take', { shiftId: id }); return 'The shift is yours'; },
     takeover: async id => { await send('take', { takeOver: id }); return 'Thank you, the shift is now yours'; },
     cover: async id => { await send('cover', { id, want: true }); return 'Other volunteers can now take over this shift'; },
+    report: async () => {
+      const r = await reportDialog({ posts: p.posts, postId: herePost(), send: x => send('incidents', x) });
+      return r ? 'Sent. The organizers have your report' : '';
+    },
     urgent: async id => {
       const x = p.shifts.find(y => y.id === id), e = p.event;
       const ok = await urgentDialog({
@@ -229,6 +245,11 @@ export async function passPage(token) {
         submit: 'Alert the organizers', send: f => send('urgent', { id, ...f }),
       });
       return ok ? 'The organizers have been alerted. Thank you for telling us' : '';
+    },
+    'placed-yes': async id => { await send('placed', { id, answer: 'yes' }); return 'Thank you. The organizers can count on you'; },
+    'placed-no': async id => {
+      if (!await ask("Can't take this shift?", 'No problem. The spot is offered to someone else.', "I can't", true)) return '';
+      await send('placed', { id, answer: 'no' }); return 'Thanks for telling us';
     },
     uncover: async id => { await send('cover', { id, want: false }); return 'You are keeping this shift'; },
     cancel: async id => {

@@ -1,10 +1,12 @@
-import { $, html, api, clock, day, sameDay, span, when, duration, toInput, fromInput, withTimes, toast, openDialog, ask, onSubmit, drawQr, loadScanner, copy, mark, face, gateArt, passwordField, wirePassword, address, setBase } from './lib.js';
-import { HOUR, MIN, EARLY, LABEL, shiftStatus, postStatus, byUrgency, buildAlerts, checkAssign, candidates, covers, phase, isPresent, isLate, isUrgent, dueAt, assignedHours, relevantAssignment, unclear, toRate } from '/shared/rules.js';
+import { $, html, api, clock, day, sameDay, span, when, duration, toInput, fromInput, withTimes, toast, openDialog, ask, onSubmit, drawQr, loadScanner, copy, mark, face, gateArt, wireCrowd, cheer, passwordField, wirePassword, address, setBase } from './lib.js';
+import { HOUR, MIN, EARLY, LABEL, shiftStatus, postStatus, byUrgency, buildAlerts, kindOfIncident, checkAssign, candidates, covers, phase, isPresent, isLate, isUrgent, dueAt, assignedHours, relevantAssignment, unclear, toRate } from '/shared/rules.js';
 import { verified } from '/shared/rewards.js';
 import { decode, parseCsv, guessFields, toPeople, FIELDS } from '/shared/csv.js';
 import { applyPage, passPage } from './volunteer.js';
 import { icon } from './icons.js';
 import { urgentDialog } from './urgent.js';
+import { reportDialog, solveDialog } from './incident.js';
+import { FILL_MODES, plan } from '/shared/planner.js';
 import { calendar, daySwitch, eventDays, onDay, tile as tileOf } from './calendar.js';
 import { badgeOf, levelCard, medal, star, stats } from './rewards.js';
 
@@ -38,6 +40,11 @@ function spots(shift, st) {
 }
 
 // ---- people on a shift ----
+const MODE_HINT = {
+  off: 'You fill gaps yourself, with Find people',
+  suggest: 'The best change for each gap waits on the dashboard. Approve it, or ask for another',
+  auto: 'Gaps under way or starting within 2 hours are filled at once and you are told. Later gaps wait for your approval',
+};
 function attendance(a, shift) {
   const now = Date.now();
   if (isUrgent(a)) return { text: a.checkedInAt ? `Had to leave ${clock(a.checkedOutAt)}: ${a.urgentReason}` : `Can't come: ${a.urgentReason}`, cls: 'bad' };
@@ -46,6 +53,7 @@ function attendance(a, shift) {
   if (a.checkedInAt) return { text: `Here since ${clock(a.checkedInAt)}`, cls: 'ok' };
   if (isLate(a, shift, now)) return { text: `${duration(now - dueAt(a, shift))} late`, cls: 'bad' };
   if (a.wantsCover && phase(shift, now) === 'upcoming') return { text: 'Wants a replacement', cls: 'warn' };
+  if (!a.ack && a.placedBy) return { text: 'Placed for you, asked to confirm', cls: 'warn' };
   return { text: phase(shift, now) === 'ended' ? 'Not recorded' : 'Expected', cls: '' };
 }
 /** Five stars for a finished shift. Tapping the same star again removes them. */
@@ -101,10 +109,43 @@ function dashboard() {
     <ul class="tally">${[['red', 'Critical'], ['yellow', 'At risk'], ['green', 'On track']].map(([l, t]) => html`<li>${icon(SIGN[l], 20)}<b>${n(l)}</b>${t}</li>`)}</ul>
   </section>
   <section class="center" aria-labelledby="ac"><div class="head"><h2 id="ac">Action center <span class="count">${alerts.length}</span></h2>
-    ${alerts.length > 3 ? html`<button class="quiet" data-act="all-alerts">${S.allAlerts ? 'Show fewer' : `Show all ${alerts.length}`}</button>` : ''}</div>
+    <div class="row">${alerts.length > 3 ? html`<button class="quiet" data-act="all-alerts">${S.allAlerts ? 'Show fewer' : `Show all ${alerts.length}`}</button>` : ''}<button class="sm" data-act="report">${icon('flag', 16)}Report a problem</button></div></div>
     ${shown.length ? html`<ul class="queue">${shown.map(alertRow)}</ul>` : html`<p class="calm good">${face(event.name, 'happy')}All quiet. Nothing needs you right now.</p>`}</section>
+  ${suggested()}
   <section aria-labelledby="po"><div class="head"><h2 id="po">Posts <span class="count">${posts.length}</span></h2><button data-act="new-post">${icon('plus')}Add a post</button></div>
     <div class="posts">${rows.map(postCard)}</div></section>`;
+}
+// ---- automatic filling: the best change for each gap, and what was done by itself ----
+let planned = { ev: null, rows: [] };
+const proposals = () => {
+  // A late volunteer nobody can replace stays in the Action center as late; only real proposals are listed for them.
+  if (planned.ev !== S.ev) planned = { ev: S.ev, rows: S.ev.event.fillMode === 'off' ? [] : plan(S.ev, Date.now()).filter(r => r.option || !r.late) };
+  return planned.rows;
+};
+function suggested() {
+  if (S.ev.event.fillMode === 'off') return '';
+  const rows = proposals(), seen = +localStorage.getItem(`auto-seen:${S.ev.event.id}`) || 0, news = (S.ev.autoNews || []).filter(n => n.id > seen);
+  if (!rows.length && !news.length) return '';
+  const shown = S.allPlans ? rows : rows.slice(0, 3);
+  return html`<section class="plans" aria-labelledby="sg"><div class="head"><h2 id="sg">Suggested changes <span class="count">${rows.length}</span></h2>
+    <div class="row">${rows.length > 3 ? html`<button class="quiet" data-act="all-plans">${S.allPlans ? 'Show fewer' : `Show all ${rows.length}`}</button>` : ''}<span class="mode-tag">${icon('settings-2', 16)}${S.ev.event.fillMode === 'auto' ? 'Urgent gaps fill by themselves' : 'Waiting for your approval'}</span></div></div>
+    ${news.length ? html`<div class="done-auto"><span class="disc">${icon('user-check', 20)}</span><div class="txt"><b>Filled automatically</b><ul>${news.map(n => html`<li><time>${clock(n.at)}</time>${withTimes(n.text.replace(/^filled a gap: /, '').replace(/\. Why: .*$/, ''))}</li>`)}</ul></div><button class="sm" data-act="auto-seen" data-id="${news[0].id}">Got it</button></div>` : ''}
+    ${shown.length ? html`<ul class="queue">${shown.map((r, i) => planRow(r, i))}</ul>` : ''}</section>`;
+}
+function planRow(r, i) {
+  const s = r.shift, where = `${byId(S.ev.posts, s.postId).name}, ${when(s.start, s.end)}`, soon = s.start <= Date.now() ? 'under way' : `starts in ${duration(s.start - Date.now())}`;
+  if (!r.option) return html`<li class="plan none"><span class="disc">${icon('user-x', 20)}</span><div class="txt"><b>Nobody fits ${where}</b><span>No free volunteer and no swap that works, ${soon}. Ask around or add someone.</span></div><div class="row"><button class="sm primary" data-act="shift" data-id="${s.id}">Find people</button></div></li>`;
+  const o = r.option, who = id => byId(S.ev.people, id);
+  const steps = o.steps.map(x => {
+    const p = who(x.personId), to = byId(S.ev.shifts, x.shiftId), from = x.fromShiftId && byId(S.ev.shifts, x.fromShiftId);
+    const late = x.replaceId && byId(S.ev.people, byId(S.ev.assignments, x.replaceId).personId);
+    if (late) return html`<li>${face(p.name, 'happy')}<span><b>${p.name}</b> replaces ${late.name} at ${byId(S.ev.posts, to.postId).name} ${span(to.start, to.end)}</span></li>`;
+    return html`<li>${face(p.name, 'happy')}<span>${from ? html`<b>${p.name}</b> moves from ${byId(S.ev.posts, from.postId).name} ${span(from.start, from.end)} to ${byId(S.ev.posts, to.postId).name}` : html`<b>${p.name}</b> takes ${byId(S.ev.posts, to.postId).name} ${span(to.start, to.end)}`}</span></li>`;
+  });
+  const label = { fill: 'Best match', swap: 'Swap', 'shift-gap': 'Move the gap later', replace: 'Replace late' }[o.kind];
+  return html`<li class="plan ${r.urgent ? 'urgent' : ''}"><div class="plan-head"><span class="disc">${icon(o.kind === 'fill' ? 'user-plus' : 'repeat-2', 20)}</span><div class="txt"><b>${where}</b><span>${r.urgent ? 'Urgent, ' : ''}${soon}</span></div><span class="tag">${label}</span></div>
+    <ul class="moves">${steps}</ul><ul class="reasons" aria-label="Why">${o.why.slice(0, 5).map(w => html`<li>${w}</li>`)}${(o.cons || []).map(w => html`<li class="con">${w}</li>`)}</ul>
+    <div class="row"><button class="sm primary" data-act="fp-approve" data-id="${i}">${icon('check', 16)}Approve</button><button class="sm" data-act="fp-reject" data-id="${i}">Another option</button></div></li>`;
 }
 function alertRow(a) {
   const shift = a.shiftId && byId(S.ev.shifts, a.shiftId), where = shift && `${a.postName}, ${when(shift.start, shift.end)}`;
@@ -114,6 +155,11 @@ function alertRow(a) {
     gap: () => ['user-plus', `${a.postName} needs ${plural(a.open, 'more person', 'more people')}`, `${when(shift.start, shift.end)}, ${a.phase === 'live' ? 'under way' : `starts in ${duration(shift.start - Date.now())}`}`, b('shift', a.shiftId, 'Find people', 'primary')],
     late: () => ['clock', `${a.person.name} is ${duration(a.minutes * MIN)} late`, where, [b('replace', a.assignmentId, 'Replace', 'primary'), b('in', a.assignmentId, 'Check in'), tel]],
     cover: () => ['repeat-2', `${a.person.name} wants a replacement`, where, [b('replace', a.assignmentId, 'Replace', 'primary'), tel]],
+    incident: () => {
+      const i = a.incident, k = kindOfIncident(i.kind), by = byId(S.ev.people, i.personId), call = by?.phone ? html`<a class="btn sm" href="tel:${by.phone}" aria-label="Call ${by.name}, ${by.phone}">${icon('phone', 16)}${by.phone}</a>` : '';
+      return [k[2], `${k[1]}${a.postName ? ` at ${a.postName}` : ''}`, `${/[.!?]$/.test(i.text) ? i.text : `${i.text}.`} Reported by ${i.reporter} at ${clock(i.at)}.${i.status === 'handling' ? ` ${i.handler} is on it.` : ''}`,
+        [i.status === 'open' ? b('inc-take', i.id, "I'm on it", 'primary') : b('inc-solve', i.id, 'Solved', 'primary'), i.status === 'open' && b('inc-solve', i.id, 'Solved'), call]];
+    },
     urgent: () => ['octagon-alert', `${a.person.name} ${a.left ? 'had to leave' : 'can\'t come'}: ${a.reason}`, `${where}, ${a.phase === 'live' ? 'under way' : `starts in ${duration(shift.start - Date.now())}`}. ${a.by === a.person.name ? 'Sent by them' : `Raised by ${a.by}`} at ${clock(a.raisedAt)}`, [b('shift', a.shiftId, 'Find people', 'primary'), tel]],
     forgotten: () => ['log-out', `${a.person.name} is still checked in`, `${where} has ended`, b('out', a.assignmentId, 'Check out', 'primary')],
     empty: () => ['calendar-plus', `${a.postName} has no shifts`, 'Nobody can be scheduled there yet', b('new-shift', a.postId, 'Add shifts', 'primary')],
@@ -282,7 +328,7 @@ async function openPass(token) {
 }
 
 // ---- history ----
-const KINDS = { attendance: 'Attendance', schedule: 'Scheduling', volunteer: 'Volunteers', shift: 'Shifts', post: 'Posts', event: 'Event' };
+const KINDS = { auto: 'Automatic filling', incident: 'Problems', attendance: 'Attendance', schedule: 'Scheduling', volunteer: 'Volunteers', shift: 'Shifts', post: 'Posts', event: 'Event' };
 async function loadLog(append = false) {
   const q = new URLSearchParams({ q: S.hq, kind: S.hk, post: S.hp, before: append ? S.log.at(-1).id : '' });
   const asked = S.logAsk = {};
@@ -292,7 +338,7 @@ async function loadLog(append = false) {
   S.more = rows.length === 50;
   render();
 }
-const KIND_ICON = { attendance: 'qr-code', schedule: 'calendar-range', volunteer: 'users', shift: 'clock', post: 'map-pin', event: 'settings-2' };
+const KIND_ICON = { auto: 'user-check', incident: 'flag', attendance: 'qr-code', schedule: 'calendar-range', volunteer: 'users', shift: 'clock', post: 'map-pin', event: 'settings-2' };
 function history_() {
   let last = '';
   return html`<div class="head page"><h1>History</h1></div><div class="tools"><div class="search">${icon('search', 18)}<input id="hq" type="search" aria-label="Search history" placeholder="Search by person, post or action" value="${S.hq}" data-input="hq"></div>
@@ -377,7 +423,9 @@ function eventForm(e) {
     <div class="two"><label>Contact person<input name="contact" maxlength="120" value="${e?.contact}"></label><label>Phone<input name="contactPhone" type="tel" maxlength="40" value="${e?.contactPhone}"></label></div>
     <label>What to bring <span class="opt">separate with commas</span><input name="bring" maxlength="500" value="${e?.bring}" placeholder="Water bottle, warm clothes"></label>
     <label>Good to know<textarea name="info" rows="3" maxlength="4000" placeholder="Parking, food, dress code">${e?.info}</textarea></label>
-    <label class="check"><input type="checkbox" name="selfSignup" ${!e || e.selfSignup ? 'checked' : ''}><span>Volunteers can choose their own shifts<span class="opt">Approved volunteers take free spots and replace each other. You can still change everything.</span></span></label>`,
+    <label class="check"><input type="checkbox" name="selfSignup" ${!e || e.selfSignup ? 'checked' : ''}><span>Volunteers can choose their own shifts<span class="opt">Approved volunteers take free spots and replace each other. You can still change everything.</span></span></label>
+    <fieldset class="modes"><legend>Automatic filling<span class="opt">When a spot is open, the app looks for the best volunteer: free at that time, a fair share of hours, the post they asked for</span></legend>
+      ${Object.entries(FILL_MODES).map(([k, l]) => html`<label class="mode"><input type="radio" name="fillMode" value="${k}" ${(e?.fillMode || 'off') === k ? 'checked' : ''}><span><b>${l}</b><span class="opt">${MODE_HINT[k]}</span></span></label>`)}</fieldset>`,
     e ? 'Save' : 'Create event', async f => {
       const r = await api(e ? 'PATCH' : 'POST', e ? `/events/${e.id}` : '/events', { ...f, start: fromInput(f.start), end: fromInput(f.end), selfSignup: f.selfSignup === 'on' });
       S.events = await api('GET', '/events');
@@ -500,6 +548,29 @@ const redraw = fn => (id, el) => { fn(id, el); render(); return false; };
 const ACT = {
   rate: async (id, el) => { const a = byId(S.ev.assignments, id), n = +el.dataset.n; await api('POST', `/assignments/${id}/rating`, { stars: a.rating === n ? null : n }); },
   'rate-all': () => { ratePanel(); return false; },
+  report: async () => {
+    const r = await reportDialog({ posts: S.ev.posts, send: x => api('POST', `/events/${S.ev.event.id}/incidents`, x) });
+    if (!r) return false;
+    toast('Problem logged on the dashboard');
+  },
+  'all-plans': redraw(() => { S.allPlans = !S.allPlans; }),
+  'auto-seen': redraw(id => { localStorage.setItem(`auto-seen:${S.ev.event.id}`, id); }),
+  'fp-approve': async id => {
+    const r = proposals()[+id], who = byId(S.ev.people, r.option.steps.at(-1).personId);
+    await api('POST', `/events/${S.ev.event.id}/fill-plan`, { shiftId: r.shift.id, sig: r.option.sig, answer: 'approve' });
+    toast(`Approved. ${r.option.steps.length > 1 ? 'Both volunteers are' : `${who.name} is`} asked to confirm in their app`);
+  },
+  'fp-reject': async id => {
+    const r = proposals()[+id];
+    await api('POST', `/events/${S.ev.event.id}/fill-plan`, { shiftId: r.shift.id, sig: r.option.sig, answer: 'reject' });
+    toast('Here is the next best option');
+  },
+  'inc-take': async id => { await api('POST', `/incidents/${id}`, { action: 'take' }); toast('You are handling it. The reporter can see that'); },
+  'inc-solve': async id => {
+    const note = await solveDialog(S.ev.incidents.find(i => i.id === +id));
+    if (note === null) return false;
+    await api('POST', `/incidents/${id}`, { action: 'solve', note }); toast('Marked as solved');
+  },
   urgent: async id => {
     const a = byId(S.ev.assignments, id), p = byId(S.ev.people, a.personId), first = p.name.split(' ')[0], on = isPresent(a);
     const ok = await urgentDialog({
@@ -709,10 +780,22 @@ function go(view) {
 let loading = null, again = false;
 /** Says out loud, once, when someone has just dropped out. The alert itself stays on the dashboard until it is solved. */
 const heard = new Set();
+let askedAuto = 0;
 function announceUrgent(quiet = false) {
-  for (const a of buildAlerts(S.ev, Date.now()).filter(x => x.type === 'urgent' && !heard.has(x.key))) {
+  for (const n of S.ev.autoNews || []) {
+    if (heard.has(`auto-${n.id}`)) continue;
+    heard.add(`auto-${n.id}`);
+    if (!quiet) toast(`Filled automatically: ${withTimes(n.text.replace(/^filled a gap: /, '').replace(/\. Why: .*$/, ''))}`);
+  }
+  if (S.ev.event.fillMode === 'auto' && Date.now() - askedAuto > 30_000 && proposals().some(r => r.urgent && r.option)) {
+    askedAuto = Date.now();
+    api('POST', `/events/${S.ev.event.id}/autofill`).then(() => refresh()).catch(() => {});
+  }
+  for (const a of buildAlerts(S.ev, Date.now()).filter(x => ['urgent', 'incident'].includes(x.type) && !heard.has(x.key))) {
     heard.add(a.key);
-    if (!quiet) toast(`Urgent: ${a.person.name} ${a.left ? 'had to leave' : "can't come to"} ${a.postName}. Find someone on the dashboard`, true);
+    if (quiet) continue;
+    if (a.type === 'urgent') toast(`Urgent: ${a.person.name} ${a.left ? 'had to leave' : "can't come to"} ${a.postName}. Find someone on the dashboard`, true);
+    else if (a.incident.reporter !== S.user.name) toast(`${a.level === 'red' ? 'Needs help now' : 'New problem'}: ${kindOfIncident(a.incident.kind)[1]}${a.postName ? ` at ${a.postName}` : ''}. See the dashboard`, a.level === 'red');
   }
 }
 function refresh() {
@@ -790,10 +873,12 @@ function accountPage(setup) {
     ${passwordField(setup)}
     <p class="error" role="alert"></p><button class="primary big" type="submit">${setup ? 'Create account' : 'Sign in'}</button></form>
     ${setup ? '' : html`<p class="hint">Volunteer without a password? Open your personal link and set one there.</p>`}</main></div>`;
-  wirePassword(app);
+  wirePassword(app); wireCrowd(app);
   onSubmit($('form'), async f => {
-    if (setup) { await api('POST', '/setup', f); return start(); }
-    const { organizer, passes } = await api('POST', '/login', f), ahead = passes.filter(p => p.end > Date.now()), mine = ahead.length ? ahead : passes;
+    if (setup) { await api('POST', '/setup', f); await cheer(app); return start(); }
+    const { organizer, passes } = await api('POST', '/login', f);
+    await cheer(app);
+    const ahead = passes.filter(p => p.end > Date.now()), mine = ahead.length ? ahead : passes;
     if (organizer && !passes.length) return start();
     if (!organizer && mine.length === 1) { location.href = `/pass/${mine[0].token}`; return; }
     $('.gate-form').innerHTML = html`<h1>Where to?</h1>${organizer ? html`<a class="btn big" href="/">Organizer desk</a>` : ''}${mine.toReversed().map(p => html`<a class="btn big" href="/pass/${p.token}">${p.name}<span class="hint">${day(p.start)}</span></a>`)}`;
@@ -813,6 +898,7 @@ async function start() {
   }
   if (!S.events.length) {
     app.innerHTML = html`<div class="gate">${gateArt('Every post covered', 'See who is here, who is late and what needs you next.')}<main class="gate-form"><h1>Create your first event</h1><p class="lead">Start by creating your event. Then add posts, shifts and volunteers.</p><button class="primary big" data-act="new-event">${icon('plus')}Create an event</button></main></div>`;
+    wireCrowd(app);
     return;
   }
   const want = a === 'e' ? +b : +localStorage.getItem('event');
