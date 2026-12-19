@@ -1,0 +1,517 @@
+import http from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { extname, join, sep } from 'node:path';
+import { openDb } from './db.js';
+import { HOUR, EARLY, MIN, checkAssign, candidates, findClash, phase, covers } from './shared/rules.js';
+import { plain } from './shared/csv.js';
+
+const ROOT = fileURLToPath(new URL('.', import.meta.url));
+const SESSION_MS = 14 * 24 * HOUR;
+const VENDOR = {
+  '/vendor/qrcode.js': 'node_modules/qrcode-generator/qrcode.js',
+  '/vendor/outfit.woff2': 'node_modules/@fontsource-variable/outfit/files/outfit-latin-wght-normal.woff2',
+  '/vendor/outfit-ext.woff2': 'node_modules/@fontsource-variable/outfit/files/outfit-latin-ext-wght-normal.woff2',
+  '/vendor/jsqr.js': 'node_modules/jsqr/dist/jsQR.js',
+};
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
+
+class Fail extends Error {
+  constructor(code, message, extra = {}) { super(message); this.code = code; this.extra = extra; }
+}
+const need = (ok, message, code = 400, extra) => { if (!ok) throw new Fail(code, message, extra); };
+
+// ---- input validation ----
+function str(v, label, { max = 120, optional = false } = {}) {
+  const s = typeof v === 'string' ? v.trim() : '';
+  need(optional || s, `${label} is required`);
+  need(s.length <= max, `${label} is too long (max ${max} characters)`);
+  return s;
+}
+function email(v) {
+  const s = str(v, 'Email', { max: 200 }).toLowerCase();
+  need(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s), 'Enter a valid email address');
+  return s;
+}
+function time(v, label, optional = false) {
+  if (optional && (v === null || v === undefined || v === '')) return null;
+  need(Number.isSafeInteger(v) && v > 0, `${label} is not a valid time`);
+  return v;
+}
+function range(b) {
+  const start = time(b.start, 'Start'), end = time(b.end, 'End');
+  need(end > start, 'The end must be after the start');
+  return { start, end };
+}
+function count(v) {
+  need(Number.isInteger(v) && v >= 1 && v <= 500, 'People needed must be between 1 and 500');
+  return v;
+}
+
+// ---- passwords and sessions ----
+const sha = s => createHash('sha256').update(s).digest('hex');
+const token = (n = 18) => randomBytes(n).toString('base64url');
+function hashPass(p) {
+  const salt = randomBytes(16);
+  return `${salt.toString('hex')}:${scryptSync(p, salt, 64).toString('hex')}`;
+}
+function checkPass(p, stored) {
+  const [salt, hash] = stored.split(':').map(x => Buffer.from(x, 'hex'));
+  return timingSafeEqual(scryptSync(p, salt, 64), hash);
+}
+const DUMMY = hashPass(token());
+// Rendered in the reader's own time zone by the client.
+const span = s => `[[${s.start}|${s.end}]]`;
+
+export function createApp(db) {
+  const streams = new Map(); // eventId -> Set(res)
+  const hits = new Map();
+  const routes = [];
+  const route = (method, path, fn, open = false) =>
+    routes.push({ method, re: new RegExp(`^${path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`), fn, open });
+
+  function limit(key, max, ms = 10 * MIN) {
+    const now = Date.now();
+    if (hits.size > 5000) for (const [k, v] of hits) if (v.until < now) hits.delete(k);
+    let h = hits.get(key);
+    if (!h || h.until < now) hits.set(key, h = { n: 0, until: now + ms });
+    need(++h.n <= max, 'Too many attempts. Please wait a few minutes.', 429);
+  }
+  function changed(eventId) {
+    for (const res of streams.get(eventId) || []) res.write('data: changed\n\n');
+  }
+  function login(ctx, userId) {
+    const t = token(32);
+    db.run('DELETE FROM sessions WHERE expires < ?', Date.now());
+    db.run('INSERT INTO sessions VALUES (?,?,?)', sha(t), userId, Date.now() + SESSION_MS);
+    const secure = ctx.req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+    ctx.res.setHeader('Set-Cookie', `sid=${t}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MS / 1000}${secure}`);
+  }
+  function addUser(b) {
+    const name = str(b.name, 'Name'), mail = email(b.email);
+    need(typeof b.password === 'string' && b.password.length >= 8 && b.password.length <= 200, 'Use a password of at least 8 characters');
+    need(!db.get('SELECT 1 FROM users WHERE email = ?', mail), 'That email already has an account', 409);
+    return db.insert('INSERT INTO users (name, email, pass) VALUES (?,?,?)', name, mail, hashPass(b.password));
+  }
+
+  // ---- lookups ----
+  const stateOf = id => { const s = db.state(Number(id)); need(s, 'Event not found', 404); return s; };
+  const ownerOf = (sql, id, label) => { const r = db.get(sql, Number(id)); need(r, `${label} not found`, 404); return stateOf(r.e); };
+  const pick = (list, id) => list.find(x => x.id === Number(id));
+  const ofPost = id => { const st = ownerOf('SELECT event_id AS e FROM posts WHERE id = ?', id, 'Post'); return { st, post: pick(st.posts, id) }; };
+  const ofShift = id => {
+    const st = ownerOf('SELECT p.event_id AS e FROM shifts s JOIN posts p ON p.id = s.post_id WHERE s.id = ?', id, 'Shift');
+    const shift = pick(st.shifts, id);
+    return { st, shift, post: pick(st.posts, shift.postId) };
+  };
+  const ofPerson = id => { const st = ownerOf('SELECT event_id AS e FROM people WHERE id = ?', id, 'Volunteer'); return { st, person: pick(st.people, id) }; };
+  const ofAssignment = id => {
+    const st = ownerOf('SELECT p.event_id AS e FROM assignments a JOIN people p ON p.id = a.person_id WHERE a.id = ?', id, 'Assignment');
+    const a = pick(st.assignments, id), shift = pick(st.shifts, a.shiftId);
+    return { st, a, shift, post: pick(st.posts, shift.postId), person: pick(st.people, a.personId) };
+  };
+  const insideEvent = (st, r) => need(r.start >= st.event.start && r.end <= st.event.end, 'The shift must be within the event times');
+
+  // ---- accounts ----
+  const hasUsers = () => !!db.get('SELECT 1 FROM users LIMIT 1');
+  route('GET', '/api/me', c => ({ user: c.user, needsSetup: !hasUsers() }), true);
+  route('POST', '/api/setup', c => {
+    need(!hasUsers(), 'This installation is already set up', 403);
+    login(c, addUser(c.body));
+    return {};
+  }, true);
+  route('POST', '/api/login', c => {
+    const mail = email(c.body.email);
+    limit(`login:${c.ip}`, 30); limit(`login:${mail}`, 10);
+    const u = db.get('SELECT * FROM users WHERE email = ?', mail);
+    const ok = checkPass(String(c.body.password ?? '').slice(0, 200), u?.pass || DUMMY);
+    need(u && ok, 'Email or password is incorrect', 401);
+    hits.delete(`login:${mail}`);
+    login(c, u.id);
+    return {};
+  }, true);
+  route('POST', '/api/logout', c => {
+    db.run('DELETE FROM sessions WHERE hash = ?', sha(c.sid));
+    c.res.setHeader('Set-Cookie', 'sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+    return {};
+  });
+  route('GET', '/api/team', () => db.all('SELECT id, name, email FROM users ORDER BY name'));
+  route('POST', '/api/team', c => ({ id: addUser(c.body) }));
+
+  // ---- events ----
+  const eventBody = b => ({ name: str(b.name, 'Event name'), location: str(b.location, 'Location', { optional: true }), ...range(b) });
+  route('GET', '/api/events', () => db.all('SELECT id, name, location, start, end FROM events ORDER BY start DESC'));
+  route('POST', '/api/events', c => {
+    const e = eventBody(c.body);
+    const id = db.insert('INSERT INTO events (name, location, start, end, slug) VALUES (?,?,?,?,?)', e.name, e.location, e.start, e.end, token(9));
+    db.log(id, c.user.name, 'event', `created the event ${e.name}`);
+    return { id };
+  });
+  route('GET', '/api/events/:id/state', c => stateOf(c.p.id));
+  route('PATCH', '/api/events/:id', c => {
+    const st = stateOf(c.p.id), id = st.event.id;
+    if (typeof c.body.applyOpen === 'boolean' && c.body.name === undefined) {
+      db.run('UPDATE events SET apply_open = ? WHERE id = ?', c.body.applyOpen ? 1 : 0, id);
+      db.log(id, c.user.name, 'event', `${c.body.applyOpen ? 'opened' : 'closed'} volunteer applications`);
+    } else {
+      const e = eventBody(c.body);
+      need(st.shifts.every(s => s.start >= e.start && s.end <= e.end), 'Some shifts fall outside these times. Move those shifts first.', 409);
+      db.run('UPDATE events SET name = ?, location = ?, start = ?, end = ? WHERE id = ?', e.name, e.location, e.start, e.end, id);
+      db.log(id, c.user.name, 'event', `updated the event details: ${e.name}, ${span(e)}`);
+    }
+    return { changed: id };
+  });
+  route('DELETE', '/api/events/:id', c => {
+    const st = stateOf(c.p.id);
+    db.run('DELETE FROM events WHERE id = ?', st.event.id);
+    db.log(st.event.id, c.user.name, 'event', `deleted the event ${st.event.name}`);
+    return { changed: st.event.id };
+  });
+
+  // ---- posts and shifts ----
+  const postBody = b => [str(b.name, 'Post name'), str(b.location, 'Location', { optional: true }), str(b.notes, 'Notes', { optional: true, max: 1000 })];
+  route('POST', '/api/events/:id/posts', c => {
+    const { event } = stateOf(c.p.id), v = postBody(c.body);
+    const id = db.insert('INSERT INTO posts (event_id, name, location, notes) VALUES (?,?,?,?)', event.id, ...v);
+    db.log(event.id, c.user.name, 'post', `added the post ${v[0]}`, id);
+    return { id, changed: event.id };
+  });
+  route('PATCH', '/api/posts/:id', c => {
+    const { st, post } = ofPost(c.p.id), v = postBody(c.body);
+    db.run('UPDATE posts SET name = ?, location = ?, notes = ? WHERE id = ?', ...v, post.id);
+    db.log(st.event.id, c.user.name, 'post', post.name === v[0] ? `updated the post ${v[0]}` : `renamed the post ${post.name} to ${v[0]}`, post.id);
+    return { changed: st.event.id };
+  });
+  route('DELETE', '/api/posts/:id', c => {
+    const { st, post } = ofPost(c.p.id), n = st.shifts.filter(s => s.postId === post.id).length;
+    db.run('DELETE FROM posts WHERE id = ?', post.id);
+    db.log(st.event.id, c.user.name, 'post', `deleted the post ${post.name} and its ${n} shift(s)`, post.id);
+    return { changed: st.event.id };
+  });
+  route('POST', '/api/posts/:id/shifts', c => {
+    const { st, post } = ofPost(c.p.id), r = range(c.body), needed = count(c.body.needed);
+    insideEvent(st, r);
+    const hours = c.body.splitHours || null;
+    need(hours === null || (typeof hours === 'number' && hours >= 0.5 && hours <= 24), 'Shift length must be between 0.5 and 24 hours');
+    const step = hours ? Math.round(hours * 60) * MIN : r.end - r.start, made = [];
+    need((r.end - r.start) / step <= 100, 'That would create too many shifts at once');
+    for (let t = r.start; t < r.end; t += step) made.push({ start: t, end: Math.min(t + step, r.end) });
+    for (const s of made) {
+      db.run('INSERT INTO shifts (post_id, start, end, needed) VALUES (?,?,?,?)', post.id, s.start, s.end, needed);
+      db.log(st.event.id, c.user.name, 'shift', `added a shift at ${post.name}, ${span(s)}, ${needed} needed`, post.id);
+    }
+    return { changed: st.event.id, created: made.length };
+  });
+  route('PATCH', '/api/shifts/:id', c => {
+    const { st, shift, post } = ofShift(c.p.id), r = range(c.body), needed = count(c.body.needed);
+    insideEvent(st, r);
+    const now = Date.now(), next = { ...shift, ...r };
+    const clash = st.assignments.filter(a => a.shiftId === shift.id && covers(a, next, now))
+      .map(a => pick(st.people, a.personId)).filter(p => findClash(st, p, next, now));
+    need(!clash.length, `These times would double-book ${clash.map(p => p.name).join(', ')}`, 409);
+    db.run('UPDATE shifts SET start = ?, end = ?, needed = ? WHERE id = ?', r.start, r.end, needed, shift.id);
+    db.log(st.event.id, c.user.name, 'shift', `changed the ${post.name} shift ${span(shift)} to ${span(r)}, ${needed} needed`, post.id);
+    return { changed: st.event.id };
+  });
+  route('DELETE', '/api/shifts/:id', c => {
+    const { st, shift, post } = ofShift(c.p.id);
+    db.run('DELETE FROM shifts WHERE id = ?', shift.id);
+    db.log(st.event.id, c.user.name, 'shift', `deleted the ${post.name} shift ${span(shift)}`, post.id);
+    return { changed: st.event.id };
+  });
+
+  // ---- volunteers ----
+  function personBody(b, st) {
+    const from = time(b.availStart, 'Available from', true), to = time(b.availEnd, 'Available until', true);
+    need(from === null || to === null || to > from, 'Available until must be after available from');
+    const pref = b.preferredPostId ? Number(b.preferredPostId) : null;
+    need(pref === null || pick(st.posts, pref), 'That post does not exist');
+    return [str(b.name, 'Name'), email(b.email), str(b.phone, 'Phone', { optional: true, max: 40 }), pref, from, to, str(b.notes, 'Notes', { optional: true, max: 1000 })];
+  }
+  function addPerson(st, b, status) {
+    const v = personBody(b, st);
+    need(!st.people.some(p => p.email === v[1]), 'This email is already registered for this event. Contact the organizer if you need to change something.', 409);
+    const t = token();
+    const id = db.insert(`INSERT INTO people (event_id, name, email, phone, preferred_post_id, avail_start, avail_end, notes, status, token, created)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`, st.event.id, ...v, status, t, Date.now());
+    return { id, token: t, name: v[0] };
+  }
+  route('POST', '/api/events/:id/people', c => {
+    const st = stateOf(c.p.id), p = addPerson(st, c.body, 'approved');
+    db.log(st.event.id, c.user.name, 'volunteer', `added the volunteer ${p.name}`);
+    return { id: p.id, changed: st.event.id };
+  });
+  // With dryRun the same checks run and nothing is saved, so the preview always matches the import.
+  route('POST', '/api/events/:id/import', c => {
+    const st = stateOf(c.p.id), { rows, status, dryRun } = c.body;
+    need(['pending', 'approved'].includes(status), 'Choose how to add them');
+    need(Array.isArray(rows) && rows.length, 'The file has no rows to import');
+    need(rows.length <= 2000, 'Import at most 2000 rows at a time');
+    const key = x => String(x?.email ?? '').trim().toLowerCase();
+    const last = new Map(rows.map(x => [key(x), x])), known = new Set(st.people.map(p => p.email));
+    const good = [], skipped = [], posts = new Set();
+    for (const x of rows) {
+      try {
+        need(x && typeof x === 'object', 'This row cannot be read');
+        const post = x.post ? st.posts.find(p => plain(p.name) === plain(x.post)) : null;
+        const extra = x.post && !post ? `Asked for: ${x.post}` : '';
+        const v = personBody({ name: x.name, email: x.email, phone: x.phone, preferredPostId: post?.id, notes: [extra, x.notes].filter(Boolean).join('\n') }, st);
+        const availText = str(x.availability, 'Availability', { optional: true, max: 300 });
+        need(!known.has(v[1]), 'Already registered for this event');
+        need(last.get(v[1]) === x, `Same email as row ${Number(last.get(v[1]).line)}, which is used instead`);
+        if (extra) posts.add(String(x.post));
+        good.push([...v, availText]);
+      } catch (e) {
+        if (!(e instanceof Fail)) throw e;
+        skipped.push({ line: Number(x?.line) || 0, name: String(x?.name ?? '').slice(0, 120), reason: e.message });
+      }
+    }
+    const out = { added: good.length, skipped, unknownPosts: [...posts].slice(0, 20) };
+    if (dryRun !== false) return out;
+    need(good.length, 'There is nobody new to import', 409);
+    for (const v of good) {
+      db.run(`INSERT INTO people (event_id, name, email, phone, preferred_post_id, avail_start, avail_end, notes, avail_text, status, token, created)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, st.event.id, ...v, status, token(), Date.now());
+    }
+    db.log(st.event.id, c.user.name, 'volunteer', `imported ${good.length} volunteer(s) from a file as ${status === 'approved' ? 'approved' : 'to review'}, ${skipped.length} row(s) skipped`);
+    return { ...out, changed: st.event.id };
+  });
+  route('PATCH', '/api/people/:id', c => {
+    const { st, person } = ofPerson(c.p.id), v = personBody(c.body, st);
+    need(!st.people.some(p => p.id !== person.id && p.email === v[1]), 'Another volunteer already uses that email', 409);
+    db.run('UPDATE people SET name=?, email=?, phone=?, preferred_post_id=?, avail_start=?, avail_end=?, notes=? WHERE id=?', ...v, person.id);
+    db.log(st.event.id, c.user.name, 'volunteer', `updated the details of ${v[0]}`);
+    return { changed: st.event.id };
+  });
+  route('POST', '/api/events/:id/review', c => {
+    const st = stateOf(c.p.id), status = c.body.status, now = Date.now();
+    need(['approved', 'declined'].includes(status), 'Unknown decision');
+    need(Array.isArray(c.body.ids) && c.body.ids.length, 'Choose at least one volunteer');
+    for (const id of new Set(c.body.ids)) {
+      const p = pick(st.people, id);
+      need(p, 'Volunteer not found', 404);
+      if (p.status === status) continue;
+      let freed = 0;
+      if (status === 'declined') {
+        for (const a of st.assignments.filter(x => x.personId === p.id && !x.checkedInAt && !x.noShow)) {
+          if (phase(pick(st.shifts, a.shiftId), now) !== 'ended') { db.run('DELETE FROM assignments WHERE id = ?', a.id); freed++; }
+        }
+      }
+      db.run('UPDATE people SET status = ? WHERE id = ?', status, p.id);
+      db.log(st.event.id, c.user.name, 'volunteer', `${status} ${p.name}${freed ? ` and removed them from ${freed} shift(s)` : ''}`);
+    }
+    return { changed: st.event.id };
+  });
+
+  // ---- scheduling ----
+  route('POST', '/api/shifts/:id/assign', c => {
+    const { st, shift, post } = ofShift(c.p.id), now = Date.now();
+    const person = pick(st.people, c.body.personId);
+    need(person, 'Volunteer not found', 404);
+    const oldId = c.body.moveId ?? c.body.replaceId ?? null;
+    const old = oldId === null ? null : pick(st.assignments, oldId);
+    need(oldId === null || old, 'That assignment has changed. Try again.', 409);
+    if (c.body.moveId) {
+      need(old.personId === person.id, 'That assignment belongs to someone else');
+      need(!old.checkedInAt && !old.noShow, 'Attendance is already recorded for that shift, so it cannot be moved', 409);
+    } else if (c.body.replaceId) {
+      need(old.shiftId === shift.id, 'That person is not on this shift');
+      need(!old.checkedInAt, 'They have already checked in. Check them out first, then fill the open spot.', 409);
+      need(old.personId !== person.id, 'Choose someone else');
+    }
+    const { blocks, warnings } = checkAssign(st, person, shift, now, oldId);
+    need(!blocks.length, blocks.join('. '), 409);
+    need(!warnings.length || c.body.force === true, warnings.join('. '), 409, { confirm: true });
+    const where = `${post.name}, ${span(shift)}`;
+    if (c.body.moveId) {
+      const from = pick(st.shifts, old.shiftId);
+      db.run('DELETE FROM assignments WHERE id = ?', old.id);
+      db.log(st.event.id, c.user.name, 'schedule', `moved ${person.name} from ${pick(st.posts, from.postId).name}, ${span(from)} to ${where}`, post.id);
+    } else if (c.body.replaceId) {
+      // Once a shift has started, keep the record that the original person never came.
+      if (phase(shift, now) === 'live') db.run('UPDATE assignments SET no_show = 1 WHERE id = ?', old.id);
+      else db.run('DELETE FROM assignments WHERE id = ?', old.id);
+      db.log(st.event.id, c.user.name, 'schedule', `replaced ${pick(st.people, old.personId).name} with ${person.name} at ${where}`, post.id);
+    } else {
+      db.log(st.event.id, c.user.name, 'schedule', `assigned ${person.name} to ${where}`, post.id);
+    }
+    return { id: db.insert('INSERT INTO assignments (shift_id, person_id, created) VALUES (?,?,?)', shift.id, person.id, now), changed: st.event.id };
+  });
+  route('POST', '/api/shifts/:id/fill', c => {
+    const { st, shift, post } = ofShift(c.p.id), now = Date.now();
+    const open = shift.needed - st.assignments.filter(a => a.shiftId === shift.id && covers(a, shift, now)).length;
+    const chosen = candidates(st, shift, now).filter(x => !x.warnings.length).slice(0, Math.max(0, open));
+    need(chosen.length, 'Nobody is free and available for this shift', 409);
+    for (const { person } of chosen) {
+      db.run('INSERT INTO assignments (shift_id, person_id, created) VALUES (?,?,?)', shift.id, person.id, now);
+      db.log(st.event.id, c.user.name, 'schedule', `assigned ${person.name} to ${post.name}, ${span(shift)}`, post.id);
+    }
+    return { changed: st.event.id, added: chosen.length, open: open - chosen.length };
+  });
+  route('DELETE', '/api/assignments/:id', c => {
+    const { st, a, shift, post, person } = ofAssignment(c.p.id);
+    need(!a.checkedInAt, 'Attendance is already recorded. Undo the check-in first.', 409);
+    db.run('DELETE FROM assignments WHERE id = ?', a.id);
+    db.log(st.event.id, c.user.name, 'schedule', `removed ${person.name} from ${post.name}, ${span(shift)}`, post.id);
+    return { changed: st.event.id };
+  });
+
+  // ---- attendance ----
+  route('POST', '/api/assignments/:id/attendance', c => {
+    const { st, a, shift, post, person } = ofAssignment(c.p.id), now = Date.now();
+    const set = (i, o, n) => db.run('UPDATE assignments SET checked_in_at = ?, checked_out_at = ?, no_show = ? WHERE id = ?', i, o, n, a.id);
+    const free = () => { const x = findClash(st, person, shift, now); need(!x, `${person.name} is now at ${x} at that time`, 409); };
+    let text;
+    switch (c.body.action) {
+      case 'in':
+        need(!a.checkedInAt, `${person.name} is already checked in`, 409);
+        need(now >= shift.start - EARLY, 'Check-in opens one hour before the shift', 409);
+        need(now < shift.end, 'This shift has ended', 409);
+        if (a.noShow) free();
+        set(now, null, 0); text = `checked in ${person.name} at`; break;
+      case 'out':
+        need(a.checkedInAt && !a.checkedOutAt, `${person.name} is not checked in`, 409);
+        set(a.checkedInAt, now, 0); text = `checked out ${person.name} from`; break;
+      case 'noshow':
+        need(!a.checkedInAt, `${person.name} has already checked in`, 409);
+        need(now >= shift.start, 'The shift has not started yet', 409);
+        set(null, null, 1); text = `marked ${person.name} as a no-show at`; break;
+      case 'undo':
+        need(a.checkedInAt || a.noShow, 'There is nothing to undo', 409);
+        if (a.noShow || a.checkedOutAt) free();
+        if (a.checkedOutAt) { set(a.checkedInAt, null, 0); text = `undid the check-out of ${person.name} at`; }
+        else { set(null, null, 0); text = `undid the ${a.noShow ? 'no-show' : 'check-in'} of ${person.name} at`; }
+        break;
+      default: need(false, 'Unknown attendance action');
+    }
+    db.log(st.event.id, c.user.name, 'attendance', `${text} ${post.name}, ${span(shift)}`, post.id);
+    return { changed: st.event.id };
+  });
+  route('GET', '/api/lookup/:token', c => {
+    const r = db.get('SELECT id AS personId, event_id AS eventId FROM people WHERE token = ?', c.p.token);
+    need(r, 'This QR code is not a volunteer pass', 404);
+    return r;
+  });
+
+  // ---- history ----
+  route('GET', '/api/events/:id/activity', c => {
+    const { event } = stateOf(c.p.id), q = c.url.searchParams;
+    const like = `%${(q.get('q') || '').slice(0, 100).replace(/[\\%_]/g, '\\$&')}%`;
+    const kind = q.get('kind') || '', post = Number(q.get('post')) || 0;
+    return db.all(`SELECT id, at, actor, kind, text FROM activity WHERE event_id = ? AND id < ?
+      AND (? = '' OR kind = ?) AND (? = 0 OR post_id = ?) AND (actor || ' ' || text) LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 50`,
+    event.id, Number(q.get('before')) || Number.MAX_SAFE_INTEGER, kind, kind, post, post, like);
+  });
+
+  // ---- public: application form and volunteer pass ----
+  const bySlug = slug => { const e = db.get('SELECT id FROM events WHERE slug = ?', slug); need(e, 'This application link is not valid', 404); return stateOf(e.id); };
+  const byToken = t => { const r = db.get('SELECT id FROM people WHERE token = ?', t); need(r, 'This pass link is not valid', 404); return ofPerson(r.id); };
+  const canApply = e => e.applyOpen && Date.now() < e.end;
+  route('GET', '/api/public/apply/:slug', c => {
+    const { event, posts } = bySlug(c.p.slug);
+    return { name: event.name, location: event.location, start: event.start, end: event.end, open: canApply(event), posts: posts.map(({ id, name, location }) => ({ id, name, location })) };
+  }, true);
+  route('POST', '/api/public/apply/:slug', c => {
+    limit(`apply:${c.ip}`, 60);
+    const st = bySlug(c.p.slug);
+    need(canApply(st.event), 'Applications are closed for this event', 403);
+    const p = addPerson(st, c.body, 'pending');
+    db.log(st.event.id, p.name, 'volunteer', 'applied to volunteer');
+    return { token: p.token, changed: st.event.id };
+  }, true);
+  route('GET', '/api/public/pass/:token', c => {
+    const { st, person } = byToken(c.p.token);
+    return {
+      event: { name: st.event.name, location: st.event.location, start: st.event.start, end: st.event.end },
+      name: person.name, status: person.status,
+      shifts: st.assignments.filter(a => a.personId === person.id && !a.noShow).map(a => {
+        const s = pick(st.shifts, a.shiftId), p = pick(st.posts, s.postId);
+        return { id: a.id, start: s.start, end: s.end, post: p.name, location: p.location, notes: p.notes, in: !!a.checkedInAt, out: !!a.checkedOutAt };
+      }).sort((a, b) => a.start - b.start),
+    };
+  }, true);
+  route('POST', '/api/public/pass/:token/cancel', c => {
+    const { st, person } = byToken(c.p.token);
+    const a = pick(st.assignments, c.body.id);
+    need(a && a.personId === person.id, 'Shift not found', 404);
+    const shift = pick(st.shifts, a.shiftId), post = pick(st.posts, shift.postId);
+    need(!a.checkedInAt && !a.noShow && phase(shift, Date.now()) === 'upcoming', 'This shift has already started. Please call the organizer.', 409);
+    db.run('DELETE FROM assignments WHERE id = ?', a.id);
+    db.log(st.event.id, person.name, 'schedule', `can no longer work ${post.name}, ${span(shift)}`, post.id);
+    return { changed: st.event.id };
+  }, true);
+
+  // ---- http plumbing ----
+  async function readBody(req, max = 100_000) {
+    // A JSON content type cannot be sent cross-site without CORS, so this also stops CSRF.
+    need((req.headers['content-type'] || '').startsWith('application/json'), 'Expected JSON', 415);
+    const parts = []; let size = 0;
+    for await (const p of req) { size += p.length; need(size <= max, 'Request is too large', 413); parts.push(p); }
+    let b;
+    try { b = JSON.parse(Buffer.concat(parts).toString() || '{}'); } catch { need(false, 'Invalid JSON'); }
+    need(b && typeof b === 'object' && !Array.isArray(b), 'Invalid JSON');
+    return b;
+  }
+  const json = (res, code, data) => {
+    res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(data));
+  };
+  async function file(res, path) {
+    const rel = VENDOR[path] || (path.startsWith('/shared/') ? path.slice(1) : join('public', path));
+    const full = join(ROOT, rel), type = TYPES[extname(full)];
+    const ok = VENDOR[path] || ['public', 'shared'].some(d => full.startsWith(join(ROOT, d) + sep));
+    const data = ok && type ? await readFile(full).catch(() => null) : null;
+    if (!data && extname(path)) return json(res, 404, { error: 'Not found' });
+    res.writeHead(200, { 'Content-Type': `${data ? type : 'text/html'}; charset=utf-8`, 'Cache-Control': data && type === 'font/woff2' ? 'public, max-age=31536000' : 'no-cache' });
+    res.end(data || await readFile(join(ROOT, 'public/index.html')));
+  }
+
+  return http.createServer(async (req, res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    try {
+      const url = new URL(req.url, 'http://x');
+      if (!url.pathname.startsWith('/api/')) return await file(res, decodeURIComponent(url.pathname));
+      const sid = /(?:^|;\s*)sid=([\w-]+)/.exec(req.headers.cookie || '')?.[1] || '';
+      const user = (sid && db.get('SELECT u.id, u.name, u.email FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = ? AND s.expires > ?', sha(sid), Date.now())) || null;
+
+      const live = /^\/api\/events\/(\d+)\/stream$/.exec(url.pathname);
+      if (live && req.method === 'GET') {
+        need(user, 'Please sign in', 401);
+        const id = Number(live[1]);
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+        res.write(': ok\n\n');
+        if (!streams.has(id)) streams.set(id, new Set());
+        streams.get(id).add(res);
+        const beat = setInterval(() => res.write(': beat\n\n'), 25_000);
+        req.on('close', () => { clearInterval(beat); streams.get(id).delete(res); });
+        return;
+      }
+      for (const r of routes) {
+        const m = r.method === req.method && r.re.exec(url.pathname);
+        if (!m) continue;
+        need(r.open || user, 'Please sign in', 401);
+        const ctx = { req, res, url, user, sid, ip: req.socket.remoteAddress, p: m.groups || {} };
+        if (req.method === 'GET') return json(res, 200, r.fn(ctx));
+        ctx.body = await readBody(req, url.pathname.endsWith('/import') ? 3_000_000 : undefined);
+        const { changed: id, ...out } = db.tx(() => r.fn(ctx));
+        if (id) changed(id);
+        return json(res, 200, out);
+      }
+      need(false, 'Not found', 404);
+    } catch (e) {
+      const known = e instanceof Fail;
+      if (!known && !(e instanceof URIError)) console.error(e);
+      if (res.headersSent) return res.end();
+      json(res, known ? e.code : 500, { error: known ? e.message : 'Something went wrong. Please try again.', ...(e.extra || {}) });
+    }
+  });
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  const port = Number(process.env.PORT) || 3000, host = process.env.HOST || '127.0.0.1';
+  createApp(openDb(process.env.DB || join(ROOT, 'data/app.db')))
+    .listen(port, host, () => console.log(`Running at http://localhost:${port}`));
+}

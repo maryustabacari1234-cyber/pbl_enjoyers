@@ -1,0 +1,107 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, pass TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, location TEXT NOT NULL DEFAULT '',
+  start INTEGER NOT NULL, end INTEGER NOT NULL, slug TEXT NOT NULL UNIQUE, apply_open INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS posts (
+  id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, location TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS shifts (
+  id INTEGER PRIMARY KEY, post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  start INTEGER NOT NULL, end INTEGER NOT NULL, needed INTEGER NOT NULL
+);
+-- A volunteer's participation in one event. The same email in another event is
+-- the same human, which is how double bookings across events are caught.
+CREATE TABLE IF NOT EXISTS people (
+  id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK (status IN ('pending','approved','declined')),
+  preferred_post_id INTEGER REFERENCES posts(id) ON DELETE SET NULL,
+  avail_start INTEGER, avail_end INTEGER, notes TEXT NOT NULL DEFAULT '',
+  token TEXT NOT NULL UNIQUE, created INTEGER NOT NULL,
+  UNIQUE (event_id, email)
+);
+CREATE TABLE IF NOT EXISTS assignments (
+  id INTEGER PRIMARY KEY, shift_id INTEGER NOT NULL REFERENCES shifts(id) ON DELETE CASCADE,
+  person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  checked_in_at INTEGER, checked_out_at INTEGER, no_show INTEGER NOT NULL DEFAULT 0,
+  created INTEGER NOT NULL,
+  UNIQUE (shift_id, person_id)
+);
+CREATE TABLE IF NOT EXISTS activity (
+  id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL, post_id INTEGER, at INTEGER NOT NULL,
+  actor TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS activity_event ON activity(event_id, id);
+CREATE INDEX IF NOT EXISTS assignments_person ON assignments(person_id);
+CREATE INDEX IF NOT EXISTS shifts_post ON shifts(post_id);
+-- The audit trail is append-only, enforced by the database itself.
+CREATE TRIGGER IF NOT EXISTS activity_no_update BEFORE UPDATE ON activity BEGIN SELECT RAISE(ABORT, 'activity is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS activity_no_delete BEFORE DELETE ON activity BEGIN SELECT RAISE(ABORT, 'activity is append-only'); END;
+`;
+
+export function openDb(file) {
+  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
+  const raw = new DatabaseSync(file);
+  raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
+  raw.exec(SCHEMA);
+  // Databases created before the import feature lack this column.
+  if (!raw.prepare('PRAGMA table_info(people)').all().some(c => c.name === 'avail_text')) {
+    raw.exec("ALTER TABLE people ADD COLUMN avail_text TEXT NOT NULL DEFAULT ''");
+  }
+  const cache = new Map();
+  const st = sql => cache.get(sql) || (cache.set(sql, raw.prepare(sql)), cache.get(sql));
+  const db = {
+    get: (sql, ...a) => st(sql).get(...a),
+    all: (sql, ...a) => st(sql).all(...a),
+    run: (sql, ...a) => st(sql).run(...a),
+    insert: (sql, ...a) => Number(st(sql).run(...a).lastInsertRowid),
+    tx(fn) {
+      raw.exec('BEGIN IMMEDIATE');
+      try { const r = fn(); raw.exec('COMMIT'); return r; }
+      catch (e) { raw.exec('ROLLBACK'); throw e; }
+    },
+    close: () => raw.close(),
+  };
+
+  /** Everything about one event, in the shape shared/rules.js expects. */
+  db.state = eventId => {
+    const e = db.get('SELECT * FROM events WHERE id = ?', eventId);
+    if (!e) return null;
+    const posts = db.all('SELECT id, name, location, notes FROM posts WHERE event_id = ? ORDER BY name COLLATE NOCASE', eventId);
+    const shifts = db.all(`SELECT s.id, s.post_id AS postId, s.start, s.end, s.needed FROM shifts s
+      JOIN posts p ON p.id = s.post_id WHERE p.event_id = ? ORDER BY s.start, s.id`, eventId);
+    const people = db.all(`SELECT id, name, email, phone, status, preferred_post_id AS preferredPostId,
+      avail_start AS availStart, avail_end AS availEnd, avail_text AS availText, notes, token, created
+      FROM people WHERE event_id = ? ORDER BY name COLLATE NOCASE`, eventId);
+    const assignments = db.all(`SELECT a.id, a.shift_id AS shiftId, a.person_id AS personId,
+      a.checked_in_at AS checkedInAt, a.checked_out_at AS checkedOutAt, a.no_show AS noShow, a.created
+      FROM assignments a JOIN people p ON p.id = a.person_id WHERE p.event_id = ? ORDER BY a.id`, eventId);
+    const busy = db.all(`SELECT me.id AS personId, s.start, s.end, po.name || ' (' || e.name || ')' AS label
+      FROM people me JOIN people other ON other.email = me.email AND other.event_id <> me.event_id
+      JOIN assignments a ON a.person_id = other.id AND a.no_show = 0 AND a.checked_out_at IS NULL
+      JOIN shifts s ON s.id = a.shift_id JOIN posts po ON po.id = s.post_id JOIN events e ON e.id = po.event_id
+      WHERE me.event_id = ? AND s.end > ? AND s.start < ?`, eventId, e.start, e.end);
+    for (const p of people) p.busy = busy.filter(b => b.personId === p.id).map(({ start, end, label }) => ({ start, end, label }));
+    return {
+      event: { id: e.id, name: e.name, location: e.location, start: e.start, end: e.end, slug: e.slug, applyOpen: !!e.apply_open },
+      posts, shifts, people,
+      assignments: assignments.map(a => ({ ...a, noShow: !!a.noShow })),
+    };
+  };
+
+  db.log = (eventId, actor, kind, text, postId = null) =>
+    db.run('INSERT INTO activity (event_id, post_id, at, actor, kind, text) VALUES (?,?,?,?,?,?)', eventId, postId, Date.now(), actor, kind, text);
+  return db;
+}

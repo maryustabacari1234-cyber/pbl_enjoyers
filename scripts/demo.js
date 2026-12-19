@@ -1,0 +1,38 @@
+// Runs the app on a throwaway database with an event that is live right now.
+// All people are invented. You create your own organizer account on first open.
+import { existsSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { openDb } from '../db.js';
+import { createApp } from '../server.js';
+import { HOUR, MIN } from '../shared/rules.js';
+
+const file = process.env.DB || new URL('../data/demo.db', import.meta.url).pathname.replace(/^\/(\w:)/, '$1');
+const fresh = !existsSync(file);
+const db = openDb(file);
+const tok = () => randomBytes(18).toString('base64url');
+
+if (fresh) db.tx(() => {
+  const base = Math.floor(Date.now() / HOUR) * HOUR;
+  const now = Date.now(), t = h => base + h * HOUR;
+  const ev = db.insert('INSERT INTO events (name, location, start, end, slug) VALUES (?,?,?,?,?)', 'Riverside Winter Fair', 'Riverside Park', t(-3), t(9), tok().slice(0, 12));
+  db.log(ev, 'Demo data', 'event', 'created the event Riverside Winter Fair');
+  const post = (n, l, notes = '') => db.insert('INSERT INTO posts (event_id, name, location, notes) VALUES (?,?,?,?)', ev, n, l, notes);
+  const shift = (p, a, b, n) => db.insert('INSERT INTO shifts (post_id, start, end, needed) VALUES (?,?,?,?)', p, t(a), t(b), n);
+  const reg = post('Registration', 'Main gate', 'Wristbands are in the blue crate.');
+  const food = post('Food tent', 'North lawn', 'Gloves and aprons on the first table.');
+  const aid = post('First aid', 'Next to the stage'), kids = post('Kids area', 'Playground'), park = post('Parking', 'South lot');
+  const r1 = shift(reg, -1, 3, 3), r2 = shift(reg, 3, 7, 3), f1 = shift(food, -1, 3, 4), f2 = shift(food, 3, 7, 4);
+  const a1 = shift(aid, -1, 4, 2), a2 = shift(aid, 4, 9, 2), k1 = shift(kids, 4, 8, 4), p1 = shift(park, -2, 2, 2), p2 = shift(park, 2, 6, 2);
+  const names = ['Amara Osei', 'Ben Holt', 'Chiara Conti', 'Daniel Reyes', 'Elif Kaya', 'Farah Aziz', 'Goran Ilić', 'Hana Mori', 'Ivo Petrov', 'Julia Brandt', 'Kofi Mensah', 'Lena Vogel',
+    'Mateo Cruz', 'Nina Lund', 'Omar Said', 'Priya Nair', 'Quinn Doyle', 'Rosa Marin', 'Sven Dahl', 'Tara Singh', 'Uma Rao', 'Viktor Hale', 'Wanda Krol', 'Yusuf Demir'];
+  const P = names.map((n, i) => db.insert(`INSERT INTO people (event_id, name, email, phone, status, preferred_post_id, avail_start, avail_end, notes, token, created) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    ev, n, `${n.split(' ')[0].toLowerCase()}@example.test`, `555-01${String(i).padStart(2, '0')}`, i < 21 ? 'approved' : 'pending', [reg, food, aid, kids, park][i % 5],
+    i % 7 === 6 ? t(3) : null, i % 8 === 7 ? t(4) : null, i === 2 ? 'Trained first aider' : '', tok(), now - i * HOUR));
+  const put = (s, who, here = []) => who.forEach(i => db.run('INSERT INTO assignments (shift_id, person_id, checked_in_at, created) VALUES (?,?,?,?)', s, P[i], here.includes(i) ? now - 40 * MIN : null, now - 24 * HOUR));
+  put(r1, [0, 5, 10], [0, 5, 10]); put(f1, [1, 11, 16], [1]); put(a1, [2, 7], [2, 7]); put(p1, [4, 9], [4]);
+  put(r2, [15, 20]); put(f2, [6, 13, 18]); put(a2, [12, 17]); put(k1, [3]); put(p2, [14, 19]);
+  db.log(ev, 'Demo data', 'schedule', 'prepared 5 posts, 9 shifts and 24 invented volunteers');
+});
+
+const port = Number(process.env.PORT) || 3000;
+createApp(db).listen(port, process.env.HOST || '127.0.0.1', () => console.log(`Demo running at http://localhost:${port}`));
