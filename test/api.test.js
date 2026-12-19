@@ -1,6 +1,8 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { createClient } from '@libsql/client';
 import { openDb } from '../db.js';
+import { openShared } from '../cloud.js';
 import { createApp } from '../server.js';
 import { HOUR, MIN } from '../shared/rules.js';
 
@@ -25,7 +27,8 @@ const mkShift = async (start, end, needed) => {
 const assign = (s, personId, x) => call('POST', `/api/shifts/${s}/assign`, { personId, ...x });
 
 before(async () => {
-  db = openDb(':memory:');
+  // test/cloud.test.js runs this whole file on the online kind of database.
+  db = process.env.TEST_SHARED ? await openShared(createClient({ url: process.env.TEST_SHARED })) : openDb(':memory:');
   server = createApp(db);
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -215,10 +218,12 @@ test('volunteers choose shifts, find a replacement and stay within their rights'
   assert.equal((await ana.do('take', { shiftId: s2 })).code, 403);
 
   // Signing in, changing the password and resetting access.
-  const login = password => call('POST', '/api/public/login', { email: 'ana@picnic.test', password }, true);
+  const login = password => call('POST', '/api/login', { email: 'ana@picnic.test', password }, true);
   assert.equal((await login('wrong-password')).code, 401);
   assert.equal((await login('volunteer-test')).passes[0].token, ana.t);
-  assert.equal((await call('POST', '/api/login', { email: 'ana@picnic.test', password: 'volunteer-test' }, true)).code, 401);
+  const signIn = await fetch(`${base}/api/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'ana@picnic.test', password: 'volunteer-test' }) });
+  assert.equal(signIn.headers.get('set-cookie'), null);
+  assert.equal((await signIn.json()).organizer, false);
   assert.equal((await ana.do('password', { password: 'another-test', current: 'nope' })).code, 403);
   assert.equal((await ana.do('password', { password: 'another-test', current: 'volunteer-test' })).code, 200);
   assert.equal((await bo.do('password', { password: 'bo-first-test' })).code, 200);
@@ -237,7 +242,7 @@ test('rewards follow verified attendance, corrections and privacy', async () => 
   const st = () => call('GET', `/api/events/${e3}/state`), sh = (await st()).shifts[0].id, A = [];
   for (const n of ['Rita Vale', 'Sam Moss']) {
     const pid = (await call('POST', `/api/events/${e3}/people`, { name: n, email: `${n.split(' ')[0].toLowerCase()}@run.test`, phone: '555-0177' })).id;
-    const id = db.insert('INSERT INTO assignments (shift_id, person_id, created) VALUES (?,?,?)', sh, pid, now - 20 * HOUR); // assigned yesterday
+    const add = () => db.insert('INSERT INTO assignments (shift_id, person_id, created) VALUES (?,?,?)', sh, pid, now - 20 * HOUR), id = db.shared ? await db.write(add) : add(); // assigned yesterday
     const t = (await st()).people.find(p => p.id === pid).token;
     A.push({ pid, id, att: action => call('POST', `/api/assignments/${id}/attendance`, { action }), see: async () => (await call('GET', `/api/public/pass/${t}`, null, true)).progress, do: (path, b) => call('POST', `/api/public/pass/${t}/${path}`, b, true), board: () => call('GET', `/api/public/pass/${t}/ranking`, null, true) });
   }
@@ -300,7 +305,7 @@ test('sign-in limits count visitors behind a proxy, but ignore invented addresse
     const s3 = createApp(db, { trustProxy });
     await new Promise(r => s3.listen(0, '127.0.0.1', r));
     let code;
-    for (let i = 0; i < 31; i++) code = (await fetch(`http://127.0.0.1:${s3.address().port}/api/public/login`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': `192.0.2.${i}` }, body: JSON.stringify({ email: `n${i}@example.test`, password: 'x' }) })).status;
+    for (let i = 0; i < 31; i++) code = (await fetch(`http://127.0.0.1:${s3.address().port}/api/login`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': `192.0.2.${i}` }, body: JSON.stringify({ email: `n${i}@example.test`, password: 'x' }) })).status;
     assert.equal(code, last);
     s3.closeAllConnections(); s3.close();
   }

@@ -39,7 +39,7 @@ A day calendar: time runs down, one column per post in the post's colour, a line
 
 ## Two roles, one look
 
-- Sign-in asks "Volunteer or Organizer" first. The role is always written under the event or account name.
+- One sign-in with only email and password; the account decides what opens. The role is always written under the event or account name.
 - Volunteers see the same calendar with three signs: mine, free spot, wants a replacement. Shifts they cannot take are grey, and say why when tapped.
 - Never show volunteers a control they may not use.
 

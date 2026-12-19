@@ -61,35 +61,56 @@ CREATE TRIGGER IF NOT EXISTS activity_no_update BEFORE UPDATE ON activity BEGIN 
 CREATE TRIGGER IF NOT EXISTS activity_no_delete BEFORE DELETE ON activity BEGIN SELECT RAISE(ABORT, 'activity is append-only'); END;
 `;
 
+// Columns added after the first version, so older databases keep working.
+export const COLUMNS = [
+  ['people', 'avail_text', "TEXT NOT NULL DEFAULT ''"],
+  ['people', 'pass', "TEXT NOT NULL DEFAULT ''"],               // volunteer password hash, empty = link only
+  ['events', 'info', "TEXT NOT NULL DEFAULT ''"],                // what volunteers should know
+  ['events', 'self_signup', 'INTEGER NOT NULL DEFAULT 1'],       // may volunteers choose their own shifts
+  ['assignments', 'wants_cover', 'INTEGER NOT NULL DEFAULT 0'],  // asked for a replacement, still responsible
+  ['assignments', 'rating', 'INTEGER'],                          // 1 to 5 stars from an organizer, once the shift is done
+  ['contributions', 'rating', 'INTEGER'],
+  ['events', 'meet', "TEXT NOT NULL DEFAULT ''"], ['events', 'contact', "TEXT NOT NULL DEFAULT ''"],
+  ['events', 'contact_phone', "TEXT NOT NULL DEFAULT ''"], ['events', 'bring', "TEXT NOT NULL DEFAULT ''"],
+];
+
 export function openDb(file) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
   const raw = new DatabaseSync(file);
   raw.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
   const firstRewards = !raw.prepare("SELECT 1 FROM sqlite_master WHERE name = 'contributions'").get();
   raw.exec(SCHEMA);
-  // Columns added after the first version, so older databases keep working.
-  for (const [table, column, type] of [
-    ['people', 'avail_text', "TEXT NOT NULL DEFAULT ''"],
-    ['people', 'pass', "TEXT NOT NULL DEFAULT ''"],               // volunteer password hash, empty = link only
-    ['events', 'info', "TEXT NOT NULL DEFAULT ''"],                // what volunteers should know
-    ['events', 'self_signup', 'INTEGER NOT NULL DEFAULT 1'],       // may volunteers choose their own shifts
-    ['assignments', 'wants_cover', 'INTEGER NOT NULL DEFAULT 0'],  // asked for a replacement, still responsible
-    ['assignments', 'rating', 'INTEGER'],                          // 1 to 5 stars from an organizer, once the shift is done
-    ['contributions', 'rating', 'INTEGER'],
-    ['events', 'meet', "TEXT NOT NULL DEFAULT ''"], ['events', 'contact', "TEXT NOT NULL DEFAULT ''"],
-    ['events', 'contact_phone', "TEXT NOT NULL DEFAULT ''"], ['events', 'bring', "TEXT NOT NULL DEFAULT ''"],
-  ]) if (!raw.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === column)) raw.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  for (const [table, column, type] of COLUMNS) if (!raw.prepare(`PRAGMA table_info(${table})`).all().some(c => c.name === column)) raw.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   const cache = new Map();
   const st = sql => cache.get(sql) || (cache.set(sql, raw.prepare(sql)), cache.get(sql));
+  let noted = null; // while rehearsing: the statements that changed something
+  const note = (sql, a) => { noted?.push([sql, a]); };
   const db = {
     get: (sql, ...a) => st(sql).get(...a),
     all: (sql, ...a) => st(sql).all(...a),
-    run: (sql, ...a) => st(sql).run(...a),
-    insert: (sql, ...a) => Number(st(sql).run(...a).lastInsertRowid),
+    run: (sql, ...a) => { const r = st(sql).run(...a); note(sql, a); return r; },
+    insert: (sql, ...a) => Number(db.run(sql, ...a).lastInsertRowid),
     tx(fn) {
       raw.exec('BEGIN IMMEDIATE');
       try { const r = fn(); raw.exec('COMMIT'); return r; }
       catch (e) { raw.exec('ROLLBACK'); throw e; }
+    },
+    /** Runs `fn`, undoes it again and tells which statements it used (see cloud.js). */
+    rehearse(fn) {
+      raw.exec('BEGIN IMMEDIATE');
+      noted = [];
+      try { return { out: fn(), statements: noted }; }
+      catch (error) { return { error, statements: [] }; }
+      finally { noted = null; raw.exec('ROLLBACK'); }
+    },
+    /** Fills an empty database with [table, columns, rows]. */
+    fill(tables) {
+      raw.exec('PRAGMA foreign_keys = OFF; BEGIN');
+      for (const [t, cols, rows] of tables) {
+        const add = raw.prepare(`INSERT INTO ${t} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`);
+        for (const r of rows) add.run(...cols.map((_, i) => r[i]));
+      }
+      raw.exec('COMMIT; PRAGMA foreign_keys = ON');
     },
     close: () => raw.close(),
   };

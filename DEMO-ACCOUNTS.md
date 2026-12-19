@@ -1,8 +1,8 @@
 # Demo accounts
 
-Invented people for `npm run demo` only. These passwords are public: never use them for a real event. A real installation (`npm start`) starts empty and has none of these accounts.
+Invented people for `npm run demo` and a new Vercel copy. These passwords are public: never use them for a real event. `npm start`, or `DEMO=0` on Vercel, starts empty and has none of these accounts.
 
-Open http://localhost:3000 and choose Organizer or Volunteer first.
+There is one sign-in for everyone; the account decides what opens.
 
 ## Organizers
 
@@ -14,7 +14,7 @@ Open http://localhost:3000 and choose Organizer or Volunteer first.
 
 ## Volunteers
 
-Viktor, Wanda and Yusuf are still waiting for approval.
+All 24 are approved and can choose shifts right away.
 
 | Name | Email | Password |
 | --- | --- | --- |

@@ -26,11 +26,17 @@ Phones need to reach the server, and the in-app camera scanner only works over h
 
 ## Put it online
 
-The app is one server that keeps running and one database file, so it needs a host that offers both. Vercel and Netlify run short-lived functions without permanent files; the app cannot work there.
+**Vercel.** The repository is ready (`vercel.json`). It keeps no files, so the data lives in a Turso database:
 
-`render.yaml` is ready for [Render](https://render.com): New > Blueprint > choose this repository. It starts the public demo on the free plan, which sleeps when unused and then loses all changes. Everyone who can read this repository knows the demo passwords, so never enter real people there.
+1. In Vercel import this repository, or open the project you already have.
+2. Open **Storage**, add **Turso** and connect it to the project. This sets `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` by itself.
+3. Open **Deployments** and redeploy the newest one. The first visit fills the empty database with the demo.
 
-For a real event: a plan with a persistent disk, `npm start`, `DB` pointing to that disk, `HOST=0.0.0.0` and `TRUST_PROXY=1`. Create the first organizer account right after it starts, because the first visitor can.
+Everyone who can read this repository knows the demo passwords, so never enter real people next to them. For a real event set `DEMO=0` before the first visit, with an empty database, and create the first organizer account right away, because the first visitor can.
+
+Open pages ask for changes every 5 seconds there instead of getting them at once. Every request brings the copy that answers it up to date first, and a change is only saved if nobody else saved in between (`cloud.js`).
+
+**Any host with a lasting server and disk.** `npm start` with `DB` on that disk, `HOST=0.0.0.0` and `TRUST_PROXY=1`. `render.yaml` starts the demo on [Render](https://render.com); its free plan loses all changes when it sleeps.
 
 ## Two roles
 

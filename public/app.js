@@ -713,8 +713,29 @@ async function selectEvent(id) {
   localStorage.setItem('event', id);
   listen(id);
 }
+/** For hosts without a lasting connection: asks every few seconds whether anything changed. */
+function poll(id) {
+  let last = null, busy = false;
+  const ask = async () => {
+    if (busy || document.hidden) return;
+    busy = true;
+    try {
+      const { version } = await api('GET', '/version'), back = S.offline;
+      if (S.ev?.event.id !== id) return;
+      S.offline = false;
+      if (back || (last !== null && version !== last)) await refresh();
+      last = version;
+    } catch (e) {
+      if (e.status === 401) { me.close(); start(); } else if (!S.offline) { S.offline = true; render(); }
+    } finally { busy = false; }
+  };
+  const timer = setInterval(ask, 5000), me = { close: () => clearInterval(timer) };
+  ask();
+  return me;
+}
 function listen(id) {
   stream?.close();
+  if (S.poll) { stream = poll(id); return; }
   const me = stream = new EventSource(`/api/events/${id}/stream`);
   me.onmessage = () => refresh().catch(() => {});
   me.onopen = () => { if (S.offline) { S.offline = false; refresh().catch(() => {}); } };
@@ -737,28 +758,21 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && S.
 window.addEventListener('popstate', () => { if (S.ev) start(); });
 
 function accountPage(setup) {
-  const wantsDesk = ['e', 'checkin'].includes(location.pathname.split('/')[1]);
   const scanned = /^\/checkin\/([\w-]+)/.exec(location.pathname)?.[1];
-  let role = setup || wantsDesk ? 'organizer' : localStorage.getItem('role') || 'volunteer';
-  const draw = () => {
-    const org = role === 'organizer';
-    app.innerHTML = html`<div class="gate">${org ? gateArt('Every post covered.', 'See who is here, who is late and what needs you next.') : gateArt('Glad you are here.', 'Choose your shifts, see the plan and show your code at the door.')}
-      <main class="gate-form"><h1>${setup ? 'Create the first organizer account' : 'Sign in'}</h1>${setup ? html`<p class="lead">You can add more organizers later.</p>` : html`${scanned ? html`<p class="lead">This is a volunteer's check-in code. Organizers sign in here to check them in.</p><a class="btn" href="/pass/${scanned}">This is my own code, open my page</a>` : ''}<div class="roles" role="group" aria-label="Who are you?">
-        <button data-role="volunteer" aria-pressed="${!org}">${face('Iris', 'happy')}<b>Volunteer</b><span>My shifts and calendar</span></button><button data-role="organizer" aria-pressed="${org}">${face('Gia', 'happy')}<b>Organizer</b><span>Plan and run the event</span></button></div>`}
-      <form>${setup ? html`<label>Your name<input name="name" required maxlength="120" autocomplete="name"></label>` : ''}<label>Email<input name="email" type="email" required autocomplete="username"></label>
-      ${passwordField(setup)}
-      <p class="error" role="alert"></p><button class="primary big" type="submit">${setup ? 'Create account' : `Sign in as ${org ? 'an organizer' : 'a volunteer'}`}</button></form>
-      ${setup || org ? '' : html`<p class="hint">No password yet? Open the personal link your organizer sent you and set one there. To apply, ask the organizer for the application link.</p>`}</main></div>`;
-    wirePassword(app);
-    app.querySelectorAll('[data-role]').forEach(b => { b.onclick = () => { const mail = $('[name=email]').value; role = b.dataset.role; localStorage.setItem('role', role); draw(); $('[name=email]').value = mail; $(`[data-role=${role}]`).focus(); }; });
-    onSubmit($('form'), async f => {
-      if (setup || org) { await api('POST', setup ? '/setup' : '/login', f); return start(); }
-      const { passes } = await api('POST', '/public/login', f);
-      if (passes.length === 1) { location.href = `/pass/${passes[0].token}`; return; }
-      $('.gate-form').innerHTML = html`<h1>Which event?</h1>${passes.map(p => html`<a class="btn big" href="/pass/${p.token}">${p.name}<span class="hint">${day(p.start)}</span></a>`)}`;
-    });
-  };
-  draw();
+  app.innerHTML = html`<div class="gate">${gateArt(setup ? 'Every post covered.' : 'Glad you are here.', setup ? 'See who is here, who is late and what needs you next.' : 'One team, every post covered.')}
+    <main class="gate-form"><h1>${setup ? 'Create the first organizer account' : 'Sign in'}</h1>${setup ? html`<p class="lead">You can add more organizers later.</p>` : scanned ? html`<p class="lead">This is a volunteer's check-in code. Organizers sign in here to check them in.</p><a class="btn" href="/pass/${scanned}">This is my own code, open my page</a>` : ''}
+    <form>${setup ? html`<label>Your name<input name="name" required maxlength="120" autocomplete="name"></label>` : ''}<label>Email<input name="email" type="email" required autocomplete="username"></label>
+    ${passwordField(setup)}
+    <p class="error" role="alert"></p><button class="primary big" type="submit">${setup ? 'Create account' : 'Sign in'}</button></form>
+    ${setup ? '' : html`<p class="hint">Volunteer without a password? Open your personal link and set one there.</p>`}</main></div>`;
+  wirePassword(app);
+  onSubmit($('form'), async f => {
+    if (setup) { await api('POST', '/setup', f); return start(); }
+    const { organizer, passes } = await api('POST', '/login', f), ahead = passes.filter(p => p.end > Date.now()), mine = ahead.length ? ahead : passes;
+    if (organizer && !passes.length) return start();
+    if (!organizer && mine.length === 1) { location.href = `/pass/${mine[0].token}`; return; }
+    $('.gate-form').innerHTML = html`<h1>Where to?</h1>${organizer ? html`<a class="btn big" href="/">Organizer desk</a>` : ''}${mine.toReversed().map(p => html`<a class="btn big" href="/pass/${p.token}">${p.name}<span class="hint">${day(p.start)}</span></a>`)}`;
+  });
 }
 async function start() {
   const [, a, b, c] = location.pathname.split('/');
@@ -767,7 +781,7 @@ async function start() {
   const me = await api('GET', '/me');
   setBase(me.base);
   if (!me.user) { S.ev = null; stream?.close(); stream = null; closeForms(); return accountPage(me.needsSetup); }
-  S.user = me.user;
+  S.user = me.user; S.poll = me.poll;
   S.events = await api('GET', '/events');
   if (a === 'checkin' && b) {
     try { return await openPass(b); } catch (e) { toast(e.message, true); }
@@ -777,7 +791,7 @@ async function start() {
     return;
   }
   const want = a === 'e' ? +b : +localStorage.getItem('event');
-  const ev = byId(S.events, want) || S.events[0];
+  const ev = byId(S.events, want) || S.events.findLast(e => e.end > Date.now()) || S.events[0]; // under way or next
   if (S.ev?.event.id !== ev.id) await selectEvent(ev.id);
   go(c || 'dashboard');
 }

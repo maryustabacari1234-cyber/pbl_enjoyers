@@ -11,7 +11,7 @@ import { plain } from './shared/csv.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const SESSION_MS = 14 * 24 * HOUR;
-const VENDOR = {
+export const VENDOR = {
   '/vendor/qrcode.js': 'node_modules/qrcode-generator/qrcode.js',
   '/vendor/onest.woff2': 'node_modules/@fontsource-variable/onest/files/onest-latin-wght-normal.woff2',
   '/vendor/onest-ext.woff2': 'node_modules/@fontsource-variable/onest/files/onest-latin-ext-wght-normal.woff2',
@@ -63,6 +63,7 @@ function checkPass(p, stored) {
   const [salt, hash] = stored.split(':').map(x => Buffer.from(x, 'hex'));
   return timingSafeEqual(scryptSync(p, salt, 64), hash);
 }
+const TOO_MANY = 'Too many attempts. Please wait a few minutes.';
 const DUMMY = hashPass(token());
 const strong = p => need(typeof p === 'string' && p.length >= 8 && p.length <= 200, 'Use a password of at least 8 characters');
 // Rendered in the reader's own time zone by the client.
@@ -80,12 +81,25 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
   const route = (method, path, fn, open = false) =>
     routes.push({ method, re: new RegExp(`^${path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`), fn, open });
 
+  let attempts = null; // with a shared database: what the current request counts, see `save`
   function limit(key, max, ms = 10 * MIN) {
+    attempts?.set(key, { max, ms });
     const now = Date.now();
     if (hits.size > 5000) for (const [k, v] of hits) if (v.until < now) hits.delete(k);
     let h = hits.get(key);
     if (!h || h.until < now) hits.set(key, h = { n: 0, until: now + ms });
-    need(++h.n <= max, 'Too many attempts. Please wait a few minutes.', 429);
+    need(++h.n <= max, TOO_MANY, 429);
+  }
+  /** After a correct password the earlier mistakes no longer count. */
+  function forgive(key) { hits.delete(key); if (attempts) attempts.get(key).done = true; }
+  /** Runs a change in one transaction. Copies that share a database also share their limits. */
+  async function save(fn) {
+    if (!db.shared) return db.tx(fn);
+    let seen;
+    return db.write(() => { seen = attempts = new Map(); try { return fn(); } finally { attempts = null; } }, async () => {
+      for (const [key, { max, ms }] of seen) need(await db.hit(key, ms) <= max, TOO_MANY, 429);
+      for (const [key, { done }] of seen) if (done) await db.forget(key);
+    });
   }
   function changed(eventId) {
     for (const res of streams.get(eventId) || []) res.write('data: changed\n\n');
@@ -124,21 +138,28 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
 
   // ---- accounts ----
   const hasUsers = () => !!db.get('SELECT 1 FROM users LIMIT 1');
-  route('GET', '/api/me', c => ({ user: c.user, needsSetup: !hasUsers(), base: baseFor(c) }), true);
+  route('GET', '/api/me', c => ({ user: c.user, needsSetup: !hasUsers(), base: baseFor(c), poll: !!db.shared }), true);
   route('POST', '/api/setup', c => {
     need(!hasUsers(), 'This installation is already set up', 403);
     login(c, addUser(c.body));
     return {};
   }, true);
+  /** The volunteer pages this email and password open, newest event first. */
+  function passesOf(mail, pw) {
+    const rows = db.all("SELECT p.token, p.pass, e.name, e.start, e.end FROM people p JOIN events e ON e.id = p.event_id WHERE p.email = ? AND p.pass <> '' ORDER BY e.end DESC LIMIT 10", mail);
+    if (!rows.length) checkPass(pw, DUMMY);
+    return rows.filter(r => checkPass(pw, r.pass)).map(({ token, name, start, end }) => ({ token, name, start, end }));
+  }
+  // One form for everyone. Organizers get a session; volunteers only get the links to their own pages.
   route('POST', '/api/login', c => {
     const mail = email(c.body.email);
     limit(`login:${c.ip}`, 30); limit(`login:${mail}`, 10);
     const u = db.get('SELECT * FROM users WHERE email = ?', mail);
-    const ok = checkPass(String(c.body.password ?? '').slice(0, 200), u?.pass || DUMMY);
-    need(u && ok, 'Email or password is incorrect', 401);
-    hits.delete(`login:${mail}`);
-    login(c, u.id);
-    return {};
+    const pw = String(c.body.password ?? '').slice(0, 200), ok = checkPass(pw, u?.pass || DUMMY), passes = passesOf(mail, pw);
+    need((u && ok) || passes.length, 'Email or password is incorrect', 401);
+    forgive(`login:${mail}`);
+    if (u && ok) login(c, u.id);
+    return { organizer: !!(u && ok), passes };
   }, true);
   route('POST', '/api/logout', c => {
     db.run('DELETE FROM sessions WHERE hash = ?', sha(c.sid));
@@ -163,6 +184,7 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     return { id };
   });
   route('GET', '/api/events/:id/state', c => stateOf(c.p.id));
+  route('GET', '/api/version', () => ({ version: db.version?.() ?? 0 }));
   route('PATCH', '/api/events/:id', c => {
     const st = stateOf(c.p.id), id = st.event.id;
     if (typeof c.body.applyOpen === 'boolean' && c.body.name === undefined) {
@@ -475,17 +497,6 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
 
   // ---- volunteers: everything below is limited to the person who owns the personal link ----
   // A volunteer never gets a session, so no organizer route can accept them.
-  route('POST', '/api/public/login', c => {
-    const mail = email(c.body.email), pw = String(c.body.password ?? '').slice(0, 200);
-    limit(`vlogin:${c.ip}`, 30); limit(`vlogin:${mail}`, 10);
-    const rows = db.all("SELECT p.token, p.pass, e.name, e.start, e.end FROM people p JOIN events e ON e.id = p.event_id WHERE p.email = ? AND p.pass <> '' ORDER BY e.end DESC LIMIT 10", mail);
-    const mine = rows.filter(r => checkPass(pw, r.pass));
-    if (!rows.length) checkPass(pw, DUMMY);
-    need(mine.length, 'Email or password is incorrect', 401);
-    hits.delete(`vlogin:${mail}`);
-    return { passes: mine.map(({ token, name, start, end }) => ({ token, name, start, end })) };
-  }, true);
-
   const shortName = n => { const [first, ...rest] = n.split(/\s+/); return rest.length ? `${first} ${[...rest.at(-1)][0]}.` : first; };
   /** Why this person cannot take this shift themselves, or null. */
   function refusal(st, me, shift, now, ignoreId = null) {
@@ -623,6 +634,7 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     try {
       const url = new URL(req.url, 'http://x');
       if (!url.pathname.startsWith('/api/')) return await file(res, decodeURIComponent(url.pathname));
+      if (db.shared) await db.sync();
       const sid = /(?:^|;\s*)sid=([\w-]+)/.exec(req.headers.cookie || '')?.[1] || '';
       const user = (sid && db.get('SELECT u.id, u.name, u.email FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = ? AND s.expires > ?', sha(sid), Date.now())) || null;
 
@@ -645,7 +657,7 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
         const ctx = { req, res, url, user, sid, ip: ipOf(req), p: m.groups || {} };
         if (req.method === 'GET') return json(res, 200, r.fn(ctx));
         ctx.body = await readBody(req, url.pathname.endsWith('/import') ? 3_000_000 : undefined);
-        const { changed: id, ...out } = db.tx(() => r.fn(ctx));
+        const { changed: id, ...out } = await save(() => r.fn(ctx));
         if (id) changed(id);
         return json(res, 200, out);
       }
