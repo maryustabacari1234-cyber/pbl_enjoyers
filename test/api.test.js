@@ -41,7 +41,7 @@ before(async () => {
 after(() => { server.closeAllConnections(); server.close(); db.close(); });
 
 test('everything but the public pages needs a session; setup only works once', async () => {
-  for (const p of ['/api/events', `/api/events/${ev}/state`, '/api/team', '/api/lookup/x', `/api/events/${ev}/stream`]) {
+  for (const p of ['/api/events', `/api/events/${ev}/state`, '/api/team', `/api/events/${ev}/stream`]) {
     assert.equal((await call('GET', p, null, true)).code, 401, p);
   }
   assert.equal((await call('POST', '/api/setup', { name: 'X', email: 'x@example.test', password: 'test-only-pass' }, true)).code, 403);
@@ -260,17 +260,17 @@ test('when something comes up, the spot opens, organizers are alerted first and 
   assert.equal((await cy.do('urgent', { id: cyId, reason: 'I am ill' })).code, 409, 'only once');
   assert.equal((await cy.see()).shifts.length, 0, 'it leaves their list');
 
-  // The organizer called by someone already at work raises it for them; they are checked out at once.
+  // Someone already at work has to leave: they are checked out at once.
   const diA = (await st()).assignments.find(a => a.shiftId === live);
   assert.equal((await call('POST', `/api/assignments/${diA.id}/attendance`, { action: 'in' })).code, 200);
-  assert.equal((await call('POST', `/api/assignments/${diA.id}/urgent`, { reason: 'Family emergency' })).code, 200);
+  assert.equal((await di.do('urgent', { id: diA.id, reason: 'Family emergency' })).code, 200);
 
   const s = await st(), { buildAlerts } = await import('../shared/rules.js'), alerts = buildAlerts(s, Date.now());
-  assert.deepEqual(alerts.slice(0, 2).map(a => a.type), ['urgent', 'urgent']);
+  assert.deepEqual(alerts.slice(0, 2).map(a => [a.type, a.when, a.level]), [['urgent', 'now', 'red'], ['urgent', 'next', 'yellow']]);
   assert.ok(!alerts.some(a => a.type === 'gap'), 'the urgent alert stands in for the gap');
   assert.equal(alerts.find(a => a.shiftId === soon).reason, 'I am ill: Fever since this morning');
   assert.ok(alerts.find(a => a.shiftId === live).left);
-  assert.equal(s.assignments.find(a => a.id === diA.id).urgentBy, 'Olga');
+  assert.equal(s.assignments.find(a => a.id === diA.id).urgentBy, 'Di');
 
   // Other volunteers see which shifts are urgent, but never why.
   const seen = await ed.see();
@@ -378,6 +378,55 @@ test('automatic filling: suggest, approve or ask for another, and in auto mode f
   assert.ok(!(await st()).assignments.some(a => a.personId === jo.id && a.shiftId === soon.id));
 });
 
+test('a scan checks people in, the end of the shift checks them out, and an extension moves that', async () => {
+  const e6 = (await call('POST', '/api/events', { name: 'Parade', start: now - 10 * HOUR, end: now + 3 * HOUR })).id, t = Date.now();
+  const st = () => call('GET', `/api/events/${e6}/state`), mk = async (name, ...shifts) => {
+    const p = (await call('POST', `/api/events/${e6}/posts`, { name })).id;
+    for (const [start, end, needed] of shifts) await call('POST', `/api/posts/${p}/shifts`, { start, end, needed });
+  };
+  await mk('Arch', [t - HOUR, t + HOUR, 2], [t + HOUR, t + 2 * HOUR, 1]);
+  const [live, after] = (await st()).shifts.map(s => s.id);
+  const who = async (name, status = 'approved') => { const id = (await call('POST', `/api/events/${e6}/people`, { name, email: `${name.toLowerCase()}@parade.test` })).id; if (status !== 'approved') await call('POST', `/api/events/${e6}/review`, { ids: [id], status }); return (await st()).people.find(p => p.id === id); };
+  const scan = p => call('POST', '/api/scan', { token: p.token }), put = (s, p) => call('POST', `/api/shifts/${s}/assign`, { personId: p.id }), of = async (p, s) => (await st()).assignments.find(a => a.personId === p.id && a.shiftId === s);
+  const [ann, bob, cat, dee] = [await who('Ann'), await who('Bob'), await who('Cat'), await who('Dee', 'declined')];
+  await put(live, ann); await put(live, bob); await put(after, ann);
+  assert.equal((await call('POST', '/api/scan', { token: ann.token }, true)).code, 401);
+  assert.equal((await call('POST', '/api/scan', { token: 'nobody' })).code, 404);
+  assert.deepEqual([(await scan(ann)).kind, (await scan(ann)).kind, (await scan(cat)).kind, (await scan(dee)).kind], ['in', 'here', 'none', 'refused']);
+  assert.ok((await of(ann, live)).checkedInAt);
+  // Bob was taken off as missing, came after all, then left early and came back, one scan each time.
+  const bobId = (await of(bob, live)).id, att = action => call('POST', `/api/assignments/${bobId}/attendance`, { action });
+  assert.equal((await att('noshow')).code, 200);
+  assert.equal((await scan(bob)).kind, 'back');
+  assert.equal((await att('out')).code, 200);
+  assert.equal((await st()).assignments.find(a => a.id === bobId).autoOut, 0);
+  assert.equal((await scan(bob)).kind, 'back');
+  assert.equal((await of(bob, live)).checkedOutAt, null);
+
+  // Time passes: the shift began earlier and has just ended. Nobody presses anything.
+  const back = () => db.run('UPDATE shifts SET start = start - ?, end = end - ? WHERE id IN (?, ?)', 1.2 * HOUR, 1.2 * HOUR, live, after);
+  await (db.shared ? db.write(back) : back());
+  const early = () => { db.run('UPDATE assignments SET checked_in_at = ?, created = ? WHERE shift_id = ?', t - 2.2 * HOUR, t - 9 * HOUR, live); db.run('UPDATE assignments SET created = ? WHERE shift_id = ?', t - 9 * HOUR, after); };
+  await (db.shared ? db.write(early) : early());
+  const s = await st(), end = s.shifts.find(x => x.id === live).end;
+  assert.deepEqual(s.assignments.filter(a => a.shiftId === live).map(a => [a.checkedOutAt, a.autoOut]), [[end, 1], [end, 1]]);
+  assert.equal((await of(ann, after)).checkedInAt, end, 'straight on to the next shift, without a second scan');
+  assert.equal(db.verified('bob@parade.test').length, 1, 'the hours are recorded');
+  assert.equal((await att('undo')).code, 409);
+  assert.equal((await call('GET', `/api/events/${e6}/activity?q=checked out`)).list.length, 1);
+
+  // It ran longer: Ann is needed at the next shift, so it only works once she is free of it.
+  const longer = minutes => call('POST', `/api/shifts/${live}/extend`, { minutes });
+  assert.equal((await longer(30)).code, 409);
+  assert.equal((await call('POST', `/api/assignments/${(await of(ann, after)).id}/attendance`, { action: 'out' })).code, 200);
+  assert.equal((await longer(1000)).code, 400);
+  assert.equal((await longer(30)).code, 200);
+  assert.equal((await of(bob, live)).checkedOutAt, null, 'back at work until the new end');
+  assert.equal(db.verified('bob@parade.test').length, 0);
+  assert.equal((await longer(200)).code, 200);
+  assert.ok((await st()).event.end >= end + 230 * MIN, 'the event runs along');
+});
+
 test('rewards follow verified attendance, corrections and privacy', async () => {
   const e3 = (await call('POST', '/api/events', { name: 'Run', start: now - 10 * HOUR, end: now - HOUR })).id;
   const p3 = (await call('POST', `/api/events/${e3}/posts`, { name: 'Finish' })).id;
@@ -399,10 +448,10 @@ test('rewards follow verified attendance, corrections and privacy', async () => 
   await sam.att('confirm');                                         // the no-show was a mistake
   assert.equal((await sam.see()).xp, 230);
   assert.equal((await rita.see()).xp, 230);                         // the whole team came: challenge met
-  await sam.att('undo');
-  assert.equal((await rita.see()).xp, 230);                         // Sam is checked in again, only the check-out is gone
+  await sam.att('noshow');                                          // and that was wrong too
+  assert.equal((await rita.see()).xp, 200);
   assert.equal((await sam.see()).xp, 0);
-  await sam.att('out');
+  await sam.att('confirm');
   assert.equal((await sam.see()).xp, 230);
 
   assert.equal((await rita.do('profile', { showcase: ['hero'] })).code, 400);
@@ -416,9 +465,9 @@ test('rewards follow verified attendance, corrections and privacy', async () => 
   assert.equal((await rate(sam, 5)).code, 200);
   b = await rita.board();
   assert.deepEqual(b.event.list.map(x => [x.name, x.place, x.points, x.rating]), [['Sam M.', 1, 20, 5], ['Rita Vale', 2, 12, null]]);
-  await sam.att('undo');
+  await sam.att('noshow');
   assert.equal((await rate(sam, 4)).code, 409);
-  await sam.att('out');
+  await sam.att('confirm');
   assert.equal((await sam.see()).rating, 5);
   assert.ok(!/Moss|run\.test|555-0177/.test(JSON.stringify(b)));
   assert.equal((await sam.do('profile', { ranked: false })).code, 200);

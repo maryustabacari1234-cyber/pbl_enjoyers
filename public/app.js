@@ -1,10 +1,10 @@
-import { $, html, api, clock, day, sameDay, span, when, duration, toInput, fromInput, withTimes, toast, openDialog, ask, onSubmit, drawQr, loadScanner, copy, mark, face, gateArt, wireCrowd, cheer, passwordField, wirePassword, address, setBase } from './lib.js';
-import { HOUR, MIN, EARLY, LABEL, shiftStatus, postStatus, byUrgency, buildAlerts, kindOfIncident, checkAssign, candidates, covers, phase, isPresent, isLate, isUrgent, dueAt, assignedHours, relevantAssignment, unclear, toRate } from '/shared/rules.js';
+import { $, html, api, clock, day, span, when, duration, toInput, fromInput, withTimes, toast, openDialog, ask, onSubmit, drawQr, loadScanner, copy, mark, face, gateArt, wireCrowd, cheer, passwordField, wirePassword, address, setBase } from './lib.js';
+import { HOUR, MIN, EARLY, labelOf, shiftStatus, postStatus, byUrgency, buildAlerts, kindOfIncident, checkAssign, candidates, covers, phase, isPresent, isLate, isMissed, isUrgent, dueAt, assignedHours, unclear, toRate } from '/shared/rules.js';
 import { verified } from '/shared/rewards.js';
 import { decode, parseCsv, guessFields, toPeople, FIELDS } from '/shared/csv.js';
 import { applyPage, passPage } from './volunteer.js';
 import { icon } from './icons.js';
-import { urgentDialog } from './urgent.js';
+import { scene, settle, thing } from './art.js';
 import { reportDialog, solveDialog } from './incident.js';
 import { FILL_MODES, plan } from '/shared/planner.js';
 import { calendar, daySwitch, eventDays, onDay, tile as tileOf } from './calendar.js';
@@ -12,7 +12,7 @@ import { badgeOf, levelCard, medal, star, stats } from './rewards.js';
 
 const app = $('#app');
 const VIEWS = { dashboard: 'Dashboard', schedule: 'Schedule', checkin: 'Check-in', volunteers: 'Volunteers', history: 'History' };
-const S = { user: null, events: [], ev: null, view: 'dashboard', open: new Set(), allAlerts: false, day: null, only: false, bench: false, picked: null, pq: '', vq: '', vf: 'all', cq: '', scanned: null, hq: '', hk: '', hp: '', log: [], more: false, offline: false };
+const S = { user: null, events: [], ev: null, view: 'dashboard', open: new Set(), allAlerts: false, day: null, only: false, bench: false, picked: null, pq: '', vq: '', vf: 'all', scan: null, allNext: false, allFree: false, hq: '', hk: '', hp: '', log: [], more: false, offline: false };
 let panel = null;      // the open shift/person dialog, re-rendered when data changes
 let dragging = null;
 let stream = null;
@@ -22,12 +22,15 @@ const byId = (list, id) => list.find(x => x.id === Number(id));
 const postOf = shift => byId(S.ev.posts, shift.postId);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const SIGN = { red: 'octagon-alert', yellow: 'triangle-alert', green: 'circle-check', none: 'circle-minus' };
-const badge = (level, label = LABEL[level]) => html`<span class="badge ${level}">${icon(SIGN[level], 15)}${label}</span>`;
-const MOOD = { here: 'happy', late: 'worried', gone: 'away', left: 'away' };
+const badge = (level, label, sign = SIGN[level]) => html`<span class="badge ${level}">${icon(sign, 15)}${label}</span>`;
+/** The chip of a shift. Its words say whether it is about now or about later. */
+const signOf = st => (st.phase === 'live' && st.level === 'yellow' ? 'clock' : SIGN[st.level]);
+const chip = st => badge(st.level, labelOf(st), signOf(st));
+const MOOD = { here: 'happy', done: 'happy', late: 'worried', gone: 'away', left: 'away' };
 const avatar = (name, kind = '') => html`<span class="av ${kind}" aria-hidden="true">${face(name, MOOD[kind])}</span>`;
 /** Each post keeps one colour on every screen. */
 const tile = post => tileOf(post.name, S.ev.posts.findIndex(p => p.id === post.id));
-const kindOf = (a, shift) => (isUrgent(a) || a.noShow ? 'gone' : isPresent(a) ? 'here' : a.checkedOutAt ? 'left' : isLate(a, shift, Date.now()) ? 'late' : 'due');
+const kindOf = (a, shift) => (isUrgent(a) || isMissed(a, shift, Date.now()) ? 'gone' : isPresent(a) ? 'here' : a.checkedOutAt ? (a.checkedOutAt >= shift.end ? 'done' : 'left') : isLate(a, shift, Date.now()) ? 'late' : 'due');
 
 /** One face per spot: smiling with a tick = here, plain = expected, worried = late, dashed and empty = open. */
 function spots(shift, st) {
@@ -48,30 +51,27 @@ const MODE_HINT = {
 function attendance(a, shift) {
   const now = Date.now();
   if (isUrgent(a)) return { text: a.checkedInAt ? `Had to leave ${clock(a.checkedOutAt)}: ${a.urgentReason}` : `Can't come: ${a.urgentReason}`, cls: 'bad' };
-  if (a.noShow) return { text: 'No-show', cls: 'bad' };
-  if (a.checkedOutAt) return { text: `Left ${clock(a.checkedOutAt)}`, cls: '' };
+  if (a.noShow) return { text: 'Did not come', cls: 'bad' };
+  if (a.checkedOutAt) return a.checkedOutAt >= shift.end ? { text: `Worked ${span(a.checkedInAt, a.checkedOutAt)}`, cls: 'ok' } : { text: `Left at ${clock(a.checkedOutAt)}`, cls: '' };
   if (a.checkedInAt) return { text: `Here since ${clock(a.checkedInAt)}`, cls: 'ok' };
   if (isLate(a, shift, now)) return { text: `${duration(now - dueAt(a, shift))} late`, cls: 'bad' };
   if (a.wantsCover && phase(shift, now) === 'upcoming') return { text: 'Wants a replacement', cls: 'warn' };
   if (!a.ack && a.placedBy) return { text: 'Placed for you, asked to confirm', cls: 'warn' };
-  return { text: phase(shift, now) === 'ended' ? 'Not recorded' : 'Expected', cls: '' };
+  return phase(shift, now) === 'ended' ? { text: 'Did not check in', cls: 'bad' } : { text: 'Expected', cls: '' };
 }
 /** Five stars for a finished shift. Tapping the same star again removes them. */
 const rateStars = (a, shift) => verified(a, shift) && html`<span class="stars" role="group" aria-label="Stars for this shift">${[1, 2, 3, 4, 5].map(n => html`<button data-act="rate" data-id="${a.id}" data-n="${n}" class="${n <= (a.rating || 0) ? 'on' : ''}" aria-pressed="${a.rating === n}" aria-label="${n} of 5 stars">${star(22)}</button>`)}</span>`;
+/** A small menu for what is rarely needed. `id` keeps it open while the page refreshes. */
+const more = (id, label, items, { text = '', cls = '' } = {}) => (items.some(Boolean) ? html`<details class="pop ${cls}" id="${id}"><summary class="btn sm ${text ? '' : 'dots'}" ${text ? '' : html`aria-label="${label}" title="${label}"`}>${text || icon('ellipsis', 20)}</summary><div>${items}</div></details>` : '');
+/** Routine is automatic: the scan checks people in, the end of the shift checks them out. What is left is taking someone off, and corrections. */
 function personActions(a, shift) {
-  const now = Date.now(), ph = phase(shift, now), b = (act, label, cls = '') => html`<button class="sm ${cls}" data-act="${act}" data-id="${a.id}">${label}</button>`;
-  const came = ph !== 'ended' && b('urgent', 'Something came up', 'alarm-soft');
-  if (isPresent(a)) return [b('out', 'Check out'), came, b('undo', 'Undo')];
-  const was = ph === 'ended' && b('confirm', 'Was here');
-  if (a.checkedOutAt || a.noShow) return [rateStars(a, shift), a.noShow && was, b('undo', 'Undo')];
-  return [
-    ph !== 'ended' && now >= shift.start - EARLY && b('in', 'Check in', 'primary'),
-    ph !== 'ended' && b('replace', 'Replace'),
-    came,
-    was,
-    ph !== 'upcoming' && b('noshow', 'No-show'),
-    ph === 'upcoming' && b('unassign', 'Remove'),
-  ];
+  const now = Date.now(), ph = phase(shift, now), name = byId(S.ev.people, a.personId).name, b = (act, label, cls = '') => html`<button class="sm ${cls}" data-act="${act}" data-id="${a.id}">${label}</button>`;
+  const menu = (...items) => more(`more-${a.id}`, `More for ${name}`, items);
+  if (ph === 'ended') return isMissed(a, shift, now) ? [b('confirm', 'Was here')] : [rateStars(a, shift), menu(a.checkedOutAt < shift.end && b('undo', 'Stayed until the end'), b('noshow', 'Was not here'))];
+  if (isPresent(a)) return [b('out', 'Remove')];
+  if (a.checkedOutAt || a.noShow) return [b('undo', 'Put back')];
+  const hand = now >= shift.start - EARLY && b('in', 'Check in without a code'), off = b(ph === 'upcoming' ? 'unassign' : 'noshow', 'Remove');
+  return isLate(a, shift, now) ? [b('replace', 'Replace', 'primary'), menu(hand, off)] : [off, menu(b('replace', 'Replace'), hand)];
 }
 function personRow(a, shift, actions, big = false) {
   const p = byId(S.ev.people, a.personId), st = attendance(a, shift);
@@ -84,36 +84,58 @@ function roster(shift) {
 }
 
 // ---- dashboard ----
-const empty = (name, title, text, action = '') => html`<section class="empty"><span class="disc">${icon(name, 32)}</span><h1>${title}</h1><p>${text}</p>${action}</section>`;
+const empty = (name, title, text, action = '') => html`<section class="empty">${thing(name, 128)}<h1>${title}</h1><p>${text}</p>${action}</section>`;
 function dashboard() {
-  const now = Date.now(), { event, posts, shifts, assignments } = S.ev;
-  const rows = posts.map(post => ({ post, ...postStatus(post, S.ev, now) })).sort((a, b) => byUrgency(a, b) || (a.focus?.shift.start ?? Infinity) - (b.focus?.shift.start ?? Infinity));
-  const alerts = buildAlerts(S.ev, now), n = l => rows.filter(r => r.level === l).length;
-  const liveShifts = shifts.filter(s => phase(s, now) === 'live');
-  const here = assignments.filter(a => isPresent(a) && liveShifts.some(s => s.id === a.shiftId)).length;
-  const due = liveShifts.reduce((t, s) => t + s.needed, 0);
-  const open = rows.reduce((t, r) => t + r.open, 0);
-  const red = n('red'), yellow = n('yellow');
-  const tone = red ? 'red' : yellow ? 'yellow' : n('green') ? 'green' : 'none';
-  const head = red ? `${plural(red, 'post')} ${red === 1 ? 'needs' : 'need'} you now` : yellow ? `${plural(yellow, 'post')} ${yellow === 1 ? 'has' : 'have'} gaps to fill`
-    : tone === 'green' ? 'everything is on track' : 'nothing is scheduled yet';
-  const live = now >= event.start && now < event.end;
-  const time = now < event.start ? `Starts in ${duration(event.start - now)}` : live ? `Under way, ends in ${duration(event.end - now)}` : 'This event has ended';
-  if (!posts.length) return empty('map-pin', 'Set up your first post', 'A post is a place that needs people, such as Registration or Parking. Add posts, then give each one its shifts.', html`<button class="primary big" data-act="new-post">${icon('plus')}Add a post</button>`);
-  const shown = S.allAlerts ? alerts : alerts.slice(0, 3);
-  return html`
-  <section class="hero ${tone}">
-    <div class="say">${face(event.name, { red: 'worried', yellow: 'ok', green: 'happy', none: 'away' }[tone])}<div><p class="when">${time}</p><h1>${head[0].toUpperCase()}${head.slice(1)}</h1></div></div>
-    <div class="now-here">${due ? html`<p><b>${here}</b> of ${due} here now</p><div class="meter" aria-hidden="true"><i style="width:${Math.min(100, (here / due) * 100)}%"></i></div>` : html`<p>No shift is running right now</p>`}
-      <p>${open ? html`<b>${open}</b> open ${open === 1 ? 'spot' : 'spots'} still to fill` : 'Every spot is filled'}</p></div>
-    <ul class="tally">${[['red', 'Critical'], ['yellow', 'At risk'], ['green', 'On track']].map(([l, t]) => html`<li>${icon(SIGN[l], 20)}<b>${n(l)}</b>${t}</li>`)}</ul>
-  </section>
-  <section class="center" aria-labelledby="ac"><div class="head"><h2 id="ac">Action center <span class="count">${alerts.length}</span></h2>
-    <div class="row">${alerts.length > 3 ? html`<button class="quiet" data-act="all-alerts">${S.allAlerts ? 'Show fewer' : `Show all ${alerts.length}`}</button>` : ''}<button class="sm" data-act="report">${icon('flag', 16)}Report a problem</button></div></div>
-    ${shown.length ? html`<ul class="queue">${shown.map(alertRow)}</ul>` : html`<p class="calm good">${face(event.name, 'happy')}All quiet. Nothing needs you right now.</p>`}</section>
-  ${suggested()}
-  <section aria-labelledby="po"><div class="head"><h2 id="po">Posts <span class="count">${posts.length}</span></h2><button data-act="new-post">${icon('plus')}Add a post</button></div>
-    <div class="posts">${rows.map(postCard)}</div></section>`;
+  const now = Date.now(), { posts } = S.ev;
+  if (!posts.length) return empty('tent', 'Set up your first post', 'A post is a place that needs people, such as Registration or Parking.', html`<button class="primary big" data-act="new-post">${icon('plus')}Add a post</button>`);
+  const rows = posts.map(post => ({ post, ...postStatus(post, S.ev, now) }));
+  const live = rows.filter(r => r.now), cards = [...rows].sort((a, b) => !!b.now - !!a.now || byUrgency(a, b) || (a.focus?.shift.start ?? Infinity) - (b.focus?.shift.start ?? Infinity));
+  const ahead = rows.filter(r => r.next).sort((a, b) => a.next.shift.start - b.next.shift.start || byUrgency(a.next, b.next));
+  const alerts = buildAlerts(S.ev, now), of = w => alerts.filter(a => a.when === w), problems = of('now'), desk = of('desk');
+  return html`${hero(now, live, ahead, problems)}
+  ${filledNews()}
+  ${live.length || problems.length ? html`<section class="zone" aria-labelledby="z-now"><div class="head"><h2 id="z-now"><i class="beacon ${toneOf(problems)}"></i>Current shift</h2><button class="sm quiet" data-act="report">${icon('flag', 16)}Report a problem</button></div>
+    ${queue(problems, 'allAlerts', 'now') || html`<p class="calm good">${face(S.ev.event.name, 'happy')}All quiet. Nothing needs you right now.</p>`}</section>` : ''}
+  <section class="zone" aria-labelledby="z-posts"><div class="head"><h2 id="z-posts">Posts<span class="count">${posts.length}</span></h2><button data-act="new-post">${icon('plus')}Add a post</button></div>
+    <div class="posts">${cards.map(postCard)}</div></section>
+  ${live.length && ahead.length ? upcoming(now, ahead, of('next')) : queue(of('next').filter(a => a.type !== 'gap'), 'allPlans', 'next')}
+  ${desk.length ? html`<section class="desk" aria-label="When you have a minute">${desk.map(deskItem)}</section>` : ''}`;
+}
+const toneOf = problems => (problems.some(a => a.level === 'red') ? 'red' : problems.length ? 'yellow' : 'green');
+/** The state of the operation right now, in one sentence. What comes next has its own line and can never turn it red. */
+function hero(now, live, ahead, problems) {
+  const { event } = S.ev, over = now >= event.end, tone = live.length || problems.length ? toneOf(problems) : 'none', next = ahead[0]?.next;
+  const short = ahead.reduce((n, r) => n + r.next.open, 0);
+  const head = tone === 'red' ? 'Someone needs help now' : tone === 'yellow' ? `Running, ${plural(problems.length, 'thing')} to look at`
+    : tone === 'green' ? 'Everything is running' : over ? 'All done, thank you all' : now < event.start ? `Starts in ${duration(event.start - now)}` : next ? `A break until ${clock(next.shift.start)}` : 'Nothing more is planned';
+  const running = live.flatMap(r => r.rows).filter(x => x.phase === 'live'), here = running.reduce((n, x) => n + x.present, 0), due = running.reduce((n, x) => n + x.needed, 0);
+  // The people who are here play on: a ball while shifts run, a nap while nothing does, and they stop when someone needs help.
+  const crew = [...new Set(S.ev.assignments.filter(a => isPresent(a) && phase(byId(S.ev.shifts, a.shiftId), now) === 'live').map(a => byId(S.ev.people, a.personId).name))];
+  return html`<section class="hero play"><div class="say"><div><p class="when">${over ? 'This event has ended' : now < event.start ? when(event.start, event.end) : `Event ends at ${clock(event.end)}`}</p><h1>${head}</h1></div>
+    <div class="pair">${due ? html`<div><span>Now</span><b>${here} of ${due} here</b><div class="meter" aria-hidden="true"><i style="width:${Math.min(100, (here / due) * 100)}%"></i></div></div>` : ''}
+      ${next ? html`<div><span>Next, ${next.shift.start - now < 18 * HOUR ? clock(next.shift.start) : day(next.shift.start)}</span><b>${short ? `${plural(short, 'person', 'people')} missing` : 'Ready'}</b><small class="${short ? 'warn' : 'ok-text'}">${icon(SIGN[short ? 'yellow' : 'green'], 15)}${short ? 'Time to plan' : 'Everyone is assigned'}</small></div>` : ''}</div></div>${scene({ red: 'wait', yellow: 'ball', green: 'ball', none: over ? 'sway' : 'doze' }[tone], crew)}</section>`;
+}
+/** Problems or warnings as cards, with a ready suggestion in place of a bare gap where there is one. */
+function queue(alerts, flag, zone) {
+  const plans = proposals().map((r, i) => ({ r, i })).filter(({ r }) => r.option && (phase(r.shift, Date.now()) === 'live') === (zone === 'now'));
+  const cards = [...alerts.filter(a => !plans.some(({ r }) => (a.type === 'gap' && !r.late && r.shift.id === a.shiftId) || (a.type === 'late' && r.late?.id === a.assignmentId))).map(alertRow), ...plans.map(({ r, i }) => planRow(r, i))];
+  if (!cards.length) return '';
+  return html`<ul class="queue">${S[flag] ? cards : cards.slice(0, 3)}</ul>${cards.length > 3 ? html`<button class="quiet sm showall" data-act="flip" data-id="${flag}">${S[flag] ? 'Show fewer' : `Show ${cards.length - 3} more`}</button>` : ''}`;
+}
+/** The next shift at every post: who is planned and where people are missing. A warning, never an alarm. */
+function upcoming(now, ahead, warnings) {
+  const first = ahead[0].next.shift.start, shown = S.allNext ? ahead : ahead.slice(0, 5), listed = new Set(ahead.map(r => r.next.shift.id));
+  const later = ahead.flatMap(r => r.rows).filter(x => x.phase === 'upcoming' && !listed.has(x.shift.id)).reduce((n, x) => n + x.open, 0);
+  return html`<section class="zone next" aria-labelledby="z-next"><div class="head"><h2 id="z-next">${icon('clock', 20)}Next shift<span class="count">in ${duration(first - now)}</span></h2></div>
+    <ul class="ahead panel">${shown.map(({ post, next: st }) => html`<li><time>${st.shift.start - now < 18 * HOUR ? '' : html`<small>${day(st.shift.start)}</small>`}${clock(st.shift.start)}</time>${tile(post)}<button class="link" data-act="shift" data-id="${st.shift.id}">${post.name}</button>${spots(st.shift, st)}
+      ${st.open ? html`<button class="sm need" data-act="shift" data-id="${st.shift.id}" aria-label="Find ${plural(st.open, 'person', 'people')} for ${post.name}">${icon('user-plus', 16)}Find ${st.open}</button>` : chip(st)}</li>`)}</ul>
+    ${ahead.length > 5 ? html`<button class="quiet sm showall" data-act="flip" data-id="allNext">${S.allNext ? 'Show fewer' : `Show all ${ahead.length}`}</button>` : ''}
+    ${queue(warnings.filter(a => a.type !== 'gap'), 'allPlans', 'next')}
+    ${later ? html`<p class="hint later">${plural(later, 'more spot')} to fill later on. <button class="link" data-act="gaps">Open the schedule</button></p>` : ''}</section>`;
+}
+function deskItem(a) {
+  const [art, text, act, id] = { empty: () => ['calendar', `${a.postName} has no shifts`, 'new-shift', a.postId], pending: () => ['letter', `${plural(a.count, 'application')} to review`, 'review-pending', ''] }[a.type]();
+  return html`<button data-act="${act}" data-id="${id}">${thing(art, 44)}<b>${text}</b>${icon('arrow-right', 18)}</button>`;
 }
 // ---- automatic filling: the best change for each gap, and what was done by itself ----
 let planned = { ev: null, rows: [] };
@@ -122,19 +144,12 @@ const proposals = () => {
   if (planned.ev !== S.ev) planned = { ev: S.ev, rows: S.ev.event.fillMode === 'off' ? [] : plan(S.ev, Date.now()).filter(r => r.option || !r.late) };
   return planned.rows;
 };
-function suggested() {
-  if (S.ev.event.fillMode === 'off') return '';
-  const rows = proposals(), seen = +localStorage.getItem(`auto-seen:${S.ev.event.id}`) || 0, news = (S.ev.autoNews || []).filter(n => n.id > seen);
-  if (!rows.length && !news.length) return '';
-  const shown = S.allPlans ? rows : rows.slice(0, 3);
-  return html`<section class="plans" aria-labelledby="sg"><div class="head"><h2 id="sg">Suggested changes <span class="count">${rows.length}</span></h2>
-    <div class="row">${rows.length > 3 ? html`<button class="quiet" data-act="all-plans">${S.allPlans ? 'Show fewer' : `Show all ${rows.length}`}</button>` : ''}<span class="mode-tag">${icon('settings-2', 16)}${S.ev.event.fillMode === 'auto' ? 'Urgent gaps fill by themselves' : 'Waiting for your approval'}</span></div></div>
-    ${news.length ? html`<div class="done-auto"><span class="disc">${icon('user-check', 20)}</span><div class="txt"><b>Filled automatically</b><ul>${news.map(n => html`<li><time>${clock(n.at)}</time>${withTimes(n.text.replace(/^filled a gap: /, '').replace(/\. Why: .*$/, ''))}</li>`)}</ul></div><button class="sm" data-act="auto-seen" data-id="${news[0].id}">Got it</button></div>` : ''}
-    ${shown.length ? html`<ul class="queue">${shown.map((r, i) => planRow(r, i))}</ul>` : ''}</section>`;
+function filledNews() {
+  const seen = +localStorage.getItem(`auto-seen:${S.ev.event.id}`) || 0, news = (S.ev.autoNews || []).filter(n => n.id > seen);
+  return news.length ? html`<div class="done-auto"><span class="disc">${icon('user-check', 20)}</span><div class="txt"><b>Filled automatically</b><ul>${news.map(n => html`<li><time>${clock(n.at)}</time>${withTimes(n.text.replace(/^filled a gap: /, '').replace(/\. Why: .*$/, ''))}</li>`)}</ul></div><button class="sm" data-act="auto-seen" data-id="${news[0].id}">Got it</button></div>` : '';
 }
 function planRow(r, i) {
   const s = r.shift, where = `${byId(S.ev.posts, s.postId).name}, ${when(s.start, s.end)}`, soon = s.start <= Date.now() ? 'under way' : `starts in ${duration(s.start - Date.now())}`;
-  if (!r.option) return html`<li class="plan none"><span class="disc">${icon('user-x', 20)}</span><div class="txt"><b>Nobody fits ${where}</b><span>No free volunteer and no swap that works, ${soon}. Ask around or add someone.</span></div><div class="row"><button class="sm primary" data-act="shift" data-id="${s.id}">Find people</button></div></li>`;
   const o = r.option, who = id => byId(S.ev.people, id);
   const steps = o.steps.map(x => {
     const p = who(x.personId), to = byId(S.ev.shifts, x.shiftId), from = x.fromShiftId && byId(S.ev.shifts, x.fromShiftId);
@@ -143,8 +158,8 @@ function planRow(r, i) {
     return html`<li>${face(p.name, 'happy')}<span>${from ? html`<b>${p.name}</b> moves from ${byId(S.ev.posts, from.postId).name} ${span(from.start, from.end)} to ${byId(S.ev.posts, to.postId).name}` : html`<b>${p.name}</b> takes ${byId(S.ev.posts, to.postId).name} ${span(to.start, to.end)}`}</span></li>`;
   });
   const label = { fill: 'Best match', swap: 'Swap', 'shift-gap': 'Move the gap later', replace: 'Replace late' }[o.kind];
-  return html`<li class="plan ${r.urgent ? 'urgent' : ''}"><div class="plan-head"><span class="disc">${icon(o.kind === 'fill' ? 'user-plus' : 'repeat-2', 20)}</span><div class="txt"><b>${where}</b><span>${r.urgent ? 'Urgent, ' : ''}${soon}</span></div><span class="tag">${label}</span></div>
-    <ul class="moves">${steps}</ul><ul class="reasons" aria-label="Why">${o.why.slice(0, 5).map(w => html`<li>${w}</li>`)}${(o.cons || []).map(w => html`<li class="con">${w}</li>`)}</ul>
+  return html`<li class="plan"><div class="plan-head"><span class="disc">${icon(o.kind === 'fill' ? 'user-plus' : 'repeat-2', 20)}</span><div class="txt"><b>${where}</b><span>${soon[0].toUpperCase()}${soon.slice(1)}</span></div><span class="tag">${label}</span></div>
+    <ul class="moves">${steps}</ul><details id="why-${o.sig}"><summary>Why</summary><ul class="reasons">${o.why.slice(0, 5).map(w => html`<li>${w}</li>`)}${(o.cons || []).map(w => html`<li class="con">${w}</li>`)}</ul></details>
     <div class="row"><button class="sm primary" data-act="fp-approve" data-id="${i}">${icon('check', 16)}Approve</button><button class="sm" data-act="fp-reject" data-id="${i}">Another option</button></div></li>`;
 }
 function alertRow(a) {
@@ -153,7 +168,7 @@ function alertRow(a) {
   const tel = a.person?.phone ? html`<a class="btn sm" href="tel:${a.person.phone}" aria-label="Call ${a.person.name}, ${a.person.phone}">${icon('phone', 16)}${a.person.phone}</a>` : '';
   const v = {
     gap: () => ['user-plus', `${a.postName} needs ${plural(a.open, 'more person', 'more people')}`, `${when(shift.start, shift.end)}, ${a.phase === 'live' ? 'under way' : `starts in ${duration(shift.start - Date.now())}`}`, b('shift', a.shiftId, 'Find people', 'primary')],
-    late: () => ['clock', `${a.person.name} is ${duration(a.minutes * MIN)} late`, where, [b('replace', a.assignmentId, 'Replace', 'primary'), b('in', a.assignmentId, 'Check in'), tel]],
+    late: () => ['clock', `${a.person.name} is ${duration(a.minutes * MIN)} late`, where, [b('replace', a.assignmentId, 'Replace', 'primary'), tel]],
     cover: () => ['repeat-2', `${a.person.name} wants a replacement`, where, [b('replace', a.assignmentId, 'Replace', 'primary'), tel]],
     incident: () => {
       const i = a.incident, k = kindOfIncident(i.kind), by = byId(S.ev.people, i.personId), call = by?.phone ? html`<a class="btn sm" href="tel:${by.phone}" aria-label="Call ${by.name}, ${by.phone}">${icon('phone', 16)}${by.phone}</a>` : '';
@@ -161,10 +176,6 @@ function alertRow(a) {
         [i.status === 'open' ? b('inc-take', i.id, "I'm on it", 'primary') : b('inc-solve', i.id, 'Solved', 'primary'), i.status === 'open' && b('inc-solve', i.id, 'Solved'), call]];
     },
     urgent: () => ['octagon-alert', `${a.person.name} ${a.left ? 'had to leave' : 'can\'t come'}: ${a.reason}`, `${where}, ${a.phase === 'live' ? 'under way' : `starts in ${duration(shift.start - Date.now())}`}. ${a.by === a.person.name ? 'Sent by them' : `Raised by ${a.by}`} at ${clock(a.raisedAt)}`, [b('shift', a.shiftId, 'Find people', 'primary'), tel]],
-    forgotten: () => ['log-out', `${a.person.name} is still checked in`, `${where} has ended`, b('out', a.assignmentId, 'Check out', 'primary')],
-    empty: () => ['calendar-plus', `${a.postName} has no shifts`, 'Nobody can be scheduled there yet', b('new-shift', a.postId, 'Add shifts', 'primary')],
-    rate: () => ['star', `${plural(a.count, 'finished shift')} to rate`, 'Stars and hours decide the places in the team', b('rate-all', '', 'Rate', 'primary')],
-    pending: () => ['inbox', `${plural(a.count, 'application')} to review`, 'Approved volunteers can be scheduled', b('review-pending', '', 'Review', 'primary')],
   }[a.type]();
   return html`<li class="alert ${a.level} ${a.type}"><span class="disc">${icon(v[0], 20)}</span><div class="txt"><b>${v[1]}</b><span>${v[2]}</span></div><div class="row">${v[3]}</div></li>`;
 }
@@ -172,9 +183,9 @@ function postCard(r) {
   const { post, focus } = r, open = S.open.has(post.id), now = Date.now(), live = focus?.phase === 'live';
   return html`<article class="post ${r.level} ${open ? 'open' : ''}">
     <button class="face" data-act="toggle" data-id="${post.id}" aria-expanded="${open}">
-      <span class="title">${tile(post)}<span><b>${post.name}</b>${post.location && html`<span>${icon('map-pin', 14)}${post.location}</span>`}</span></span>${badge(r.level)}
+      <span class="title">${tile(post)}<span><b>${post.name}</b>${post.location && html`<span>${icon('map-pin', 14)}${post.location}</span>`}</span></span>${focus ? chip(focus) : badge('none', 'No shifts')}
       ${focus ? html`${spots(focus.shift, focus)}<span class="num"><b>${live ? focus.present : focus.filled}<small>/${focus.needed}</small></b>${live ? 'here' : 'filled'}</span>` : ''}
-      <span class="why">${r.level === 'none' || r.level === 'green' ? r.reason : `${r.reason}${r.worst !== focus ? `, ${when(r.worst.shift.start, r.worst.shift.end)}` : ''}`}</span>
+      <span class="why">${r.reason}</span>
       ${focus ? html`<span class="slot">${icon('clock', 14)}${live ? `Now, ${span(focus.shift.start, focus.shift.end)}` : `Next, ${when(focus.shift.start, focus.shift.end)}`}</span>` : ''}
       <span class="chev">${icon('chevron-down')}</span>
     </button>
@@ -190,7 +201,7 @@ function postCard(r) {
 // A day calendar: time runs down, one column per post, one face per person. Names appear on hover and in the panel.
 function schedule() {
   const { event, posts, shifts, people } = S.ev, now = Date.now();
-  if (!posts.length) return empty('calendar-range', 'No posts to schedule yet', 'Add a post and its shifts first, then choose who works on them.', html`<button class="primary big" data-act="new-post">${icon('plus')}Add a post</button>`);
+  if (!posts.length) return empty('calendar', 'No posts to schedule yet', 'Add a post and its shifts first, then choose who works on them.', html`<button class="primary big" data-act="new-post">${icon('plus')}Add a post</button>`);
   const { days, key } = eventDays(event, shifts, S.day, now);
   const all = onDay(shifts, key), gaps = all.filter(s => shiftStatus(s, S.ev.assignments, now).open), shown = S.only ? gaps : all;
   const cols = S.only ? posts.filter(p => gaps.some(s => s.postId === p.id)) : posts;
@@ -207,7 +218,7 @@ function schedule() {
     ${S.bench ? html`<aside class="panel bench"><label><span class="sr">Search people</span><span class="search">${icon('search', 18)}<input id="pq" type="search" placeholder="Drag someone in" value="${S.pq}" data-input="pq"></span></label>
       <ul class="plain">${list.map(({ p, h }) => html`<li><button class="chip" draggable="true" data-act="pick" data-id="${p.id}" data-person="${p.id}" aria-pressed="${S.picked === p.id}" title="${h ? `${+h.toFixed(1)} h scheduled` : 'No shifts yet'}">${avatar(p.name)}<b>${p.name}</b>${h ? '' : html`<span>Free</span>`}</button></li>`)}</ul>
       ${list.length ? '' : html`<p class="hint">${S.pq ? 'No match.' : 'No approved volunteers yet.'}</p>`}</aside>` : ''}</div>
-  <ul class="key" aria-hidden="true">${['red', 'yellow', 'green'].map(l => html`<li><span class="sig ${l}">${icon(SIGN[l], 14)}</span>${LABEL[l]}</li>`)}<li class="gap"></li><li><i class="av here"></i>Here</li><li><i class="av late"></i>Late</li><li><i class="av open"></i>Free spot</li></ul>`;
+  <ul class="key" aria-hidden="true">${[['yellow', 'Needs people'], ['green', 'All set']].map(([l, t]) => html`<li><span class="sig ${l}">${icon(SIGN[l], 14)}</span>${t}</li>`)}<li class="gap"></li><li><i class="av here"></i>Here</li><li><i class="av late"></i>Late</li><li><i class="av open"></i>Free spot</li></ul>`;
 }
 function calBlock(s, picked, style) {
   const now = Date.now(), st = shiftStatus(s, S.ev.assignments, now), post = postOf(s), ended = st.phase === 'ended';
@@ -216,7 +227,7 @@ function calBlock(s, picked, style) {
   const open = ended ? 0 : st.open, label = `${post.name}, ${when(s.start, s.end)}. ${st.reason}. ${mine.map(({ a, p }) => `${p.name}, ${attendance(a, s).text}`).join('. ')}`;
   return html`<div class="block c${S.ev.posts.indexOf(post) % 6} ${st.level} ${ended ? 'ended' : ''} ${why ? (why.length ? 'no' : 'yes') : ''}" style="${style}" data-shift="${s.id}"><div class="in">
     <button class="hit" data-act="block" data-id="${s.id}" aria-label="${label}" title="${why?.length ? why[0] : `${span(s.start, s.end)}, ${st.reason}`}"></button>
-    <span class="top"><small>${span(s.start, s.end)}</small>${ended ? '' : html`<span class="sig ${st.level}">${icon(SIGN[st.level], 14)}<span class="w">${LABEL[st.level]}</span></span>`}</span>
+    <span class="top"><small>${span(s.start, s.end)}</small>${ended ? '' : html`<span class="sig ${st.level}">${icon(signOf(st), 14)}${st.level === 'green' ? '' : html`<span class="w">${labelOf(st)}</span>`}</span>`}</span>
     <span class="faces">${mine.map(({ a, p }) => html`<span data-act="block" data-id="${s.id}" draggable="${!(a.checkedInAt || a.noShow || ended)}" data-person="${p.id}" data-from="${a.id}" title="${p.name}, ${attendance(a, s).text}">${avatar(p.name, kindOf(a, s))}</span>`)}${Array.from({ length: Math.min(open, 12) }, () => html`<i class="av open">${icon('plus', 15)}</i>`)}</span></div></div>`;
 }
 async function assign(shiftId, personId, extra = {}) {
@@ -245,86 +256,85 @@ function volunteers() {
   const q = S.vq.toLowerCase();
   const list = people.filter(p => (S.vf === 'all' || p.status === S.vf) && `${p.name} ${p.email} ${p.phone}`.toLowerCase().includes(q))
     .sort((a, b) => (b.status === 'pending') - (a.status === 'pending') || a.name.localeCompare(b.name));
-  const pend = list.filter(p => p.status === 'pending');
-  return html`<div class="head page"><h1>Volunteers</h1><div class="row"><button data-act="import">${icon('upload', 18)}Import a list</button><button class="primary" data-act="new-person">${icon('user-plus', 18)}Add a volunteer</button></div></div>
-  <div class="applybar ${event.applyOpen ? 'on' : ''}"><span class="disc">${icon(event.applyOpen ? 'link' : 'circle-minus', 20)}</span><div class="txt"><b>${event.applyOpen ? 'Applications are open' : 'Applications are closed'}</b><span>${event.applyOpen ? 'Share the link to let people apply.' : 'The link shows that applications are closed.'}</span></div>
-    <div class="row">${event.applyOpen ? html`<button data-act="copy-apply">${icon('copy', 18)}Copy application link</button>` : ''}<button class="quiet" data-act="apply-open">${event.applyOpen ? 'Close applications' : 'Open applications'}</button></div></div>
+  const rate = toRate(S.ev).length, pend = list.filter(p => p.status === 'pending'), b = (act, i, label) => html`<button data-act="${act}">${icon(i, 18)}${label}</button>`;
+  return html`<div class="head page"><h1>Volunteers</h1><div class="row">${rate ? html`<button data-act="rate-all">${star(18)}Rate finished shifts<b class="n">${rate}</b></button>` : ''}${more('v-more', '', [event.applyOpen && b('copy-apply', 'copy', 'Copy application link'), b('import', 'upload', 'Import a list'), b('apply-open', event.applyOpen ? 'lock' : 'link', event.applyOpen ? 'Close applications' : 'Open applications')], { text: html`Invite${icon('chevron-down', 16)}` })}<button class="primary" data-act="new-person">${icon('user-plus', 18)}Add a volunteer</button></div></div>
   <div class="tools"><div class="search">${icon('search', 18)}<input id="vq" type="search" aria-label="Search volunteers" placeholder="Search name, email or phone" value="${S.vq}" data-input="vq"></div>
-    <div class="seg" role="group" aria-label="Status">${[['all', 'All', people.length], ['pending', 'To review', c('pending')], ['approved', 'Approved', c('approved')], ['declined', 'Declined', c('declined')]].map(([k, l, n]) => html`<button data-act="vf" data-id="${k}" aria-pressed="${S.vf === k}">${l} <small>${n}</small></button>`)}</div>
+    <div class="seg" role="group" aria-label="Status">${[['all', 'All', people.length], ['pending', 'To review', c('pending')], ['approved', 'Approved', c('approved')], ['declined', 'Declined', c('declined')]].filter(([k, , n]) => n || k === 'all' || k === S.vf).map(([k, l, n]) => html`<button data-act="vf" data-id="${k}" aria-pressed="${S.vf === k}">${l} <small>${n}</small></button>`)}</div>
     ${pend.length > 1 ? html`<button data-act="approve-all">${icon('check', 18)}Approve all ${pend.length}</button>` : ''}</div>
-  ${list.length ? html`<div class="scroll"><table><thead><tr><th>Name</th><th>Contact</th><th>Prefers</th><th>Available</th><th>Scheduled</th><th>Status</th></tr></thead><tbody>${list.map(p => {
+  ${event.applyOpen ? '' : html`<p class="hint closed">${icon('lock', 16)} Applications are closed.</p>`}
+  ${list.length ? html`<div class="scroll"><table><thead><tr><th>Name</th><th>Prefers</th><th>Scheduled</th><th>Status</th></tr></thead><tbody>${list.map(p => {
     const h = assignedHours(S.ev, p.id), [lvl, label] = STATUS[p.status];
-    return html`<tr><td><div class="cell">${avatar(p.name)}<div><button class="link" data-act="person" data-id="${p.id}">${p.name}</button>${p.notes && html`<div class="hint">${p.notes}</div>`}</div></div></td><td>${p.email}<div class="hint">${p.phone}</div></td><td data-l="Prefers">${prefName(p)}</td><td data-l="Available">${availability(p)}</td><td data-l="Scheduled" class="numc">${h ? `${+h.toFixed(1)} h` : '–'}</td>
+    return html`<tr><td><div class="cell">${avatar(p.name)}<div><button class="link" data-act="person" data-id="${p.id}">${p.name}</button><div class="hint">${p.phone || p.email}</div></div></div></td><td data-l="Prefers">${prefName(p)}</td><td data-l="Scheduled" class="numc">${h ? `${+h.toFixed(1)} h` : '–'}</td>
       <td>${p.status === 'pending' ? html`<div class="row"><button class="sm primary" data-act="approve" data-id="${p.id}">Approve</button><button class="sm" data-act="decline" data-id="${p.id}">Decline</button></div>` : badge(lvl, label)}</td></tr>`;
-  })}</tbody></table></div>` : html`<p class="calm">${icon('users', 24)}${people.length ? 'Nobody matches.' : 'No volunteers yet. Share the application link, import a list or add people yourself.'}</p>`}`;
+  })}</tbody></table></div>` : people.length ? html`<p class="calm">${thing('cup', 52)}Nobody matches.</p>` : html`<section class="empty">${thing('letter', 128)}<h1>No volunteers yet</h1><p>Share the application link, or import a list.</p><button class="primary big" data-act="copy-apply">${icon('copy', 20)}Copy application link</button></section>`}`;
 }
 
-// ---- check-in ----
+// ---- check-in: one scan does it all ----
 function checkin() {
-  const now = Date.now(), { shifts, assignments, people } = S.ev, q = S.cq.trim().toLowerCase();
-  const active = shifts.filter(s => now >= s.start - EARLY && now < s.end + HOUR);
-  const groups = active.map(s => ({ s, list: assignments.filter(a => a.shiftId === s.id && (phase(s, now) !== 'ended' || isPresent(a)) && byId(people, a.personId).name.toLowerCase().includes(q)) })).filter(g => g.list.length);
-  const who = S.scanned && byId(people, S.scanned);
-  return html`<div class="head page"><h1>Check-in</h1></div>
-  ${who ? scannedCard(who, now) : html`<button class="scanbar" data-act="scan"><span class="disc">${icon('scan-line', 30)}</span><span><b>Scan a QR code</b><span>Point the camera at a volunteer's pass</span></span></button>`}
-  <label class="find">Or find someone by name<span class="search">${icon('search', 18)}<input id="cq" type="search" value="${S.cq}" data-input="cq" autocomplete="off"></span></label>
-  ${groups.length ? html`<div class="groups">${groups.map(({ s }) => html`<section class="panel"><header class="head"><h2 class="named">${tile(postOf(s))}${postOf(s).name}</h2><span class="slot">${icon('clock', 14)}${when(s.start, s.end)}</span></header>${rosterOf(s, q)}</section>`)}</div>`
-    : html`<p class="calm">${icon('clock', 24)}${q ? 'Nobody with that name is expected now.' : 'Nobody is expected right now. Check-in opens one hour before each shift.'}</p>`}`;
+  const now = Date.now(), { shifts, assignments, people } = S.ev;
+  const rows = shifts.filter(s => now >= s.start - EARLY && now < s.end).flatMap(s => assignments.filter(a => a.shiftId === s.id && covers(a, s, now)).map(a => ({ a, s, p: byId(people, a.personId) })));
+  const here = rows.filter(r => isPresent(r.a)).sort((x, y) => y.a.checkedInAt - x.a.checkedInAt), wait = rows.filter(r => !r.a.checkedInAt).sort((x, y) => x.s.start - y.s.start);
+  const item = ({ a, s, p }) => html`<li>${avatar(p.name, kindOf(a, s))}<span class="who col"><b>${p.name}</b><span class="hint">${postOf(s).name}</span></span><span class="state ${isPresent(a) ? '' : attendance(a, s).cls}">${isPresent(a) ? clock(a.checkedInAt) : isLate(a, s, now) ? attendance(a, s).text : clock(s.start)}</span></li>`;
+  return html`<div class="desk-in"><section class="scanner">${S.scan ? '' : scene('arrive', [...wait, ...here].map(r => r.p.name))}<h1>Check-in</h1>${S.scan ? scanResult(S.scan) : html`<p class="lead">Scan a volunteer's code. They are checked in at the right post.</p>`}<button class="primary big" data-act="scan">${icon('scan-line', 22)}${S.scan ? 'Scan the next code' : 'Scan QR code'}</button></section>
+  ${rows.length ? html`<div class="folds panel">${[['wait', 'Still expected', wait], ['here', 'Here', here]].map(([id, label, l]) => html`<details id="in-${id}"><summary>${label}<span class="count">${l.length}</span></summary>${l.length ? html`<ul class="roster">${l.map(item)}</ul>` : html`<p class="hint">Nobody.</p>`}</details>`)}</div>` : html`<p class="calm">${thing('cup', 52)}Nobody is expected right now. Check-in opens one hour before a shift.</p>`}</div>`;
 }
-function rosterOf(s, q) {
-  return html`<ul class="roster">${S.ev.assignments.filter(a => a.shiftId === s.id && byId(S.ev.people, a.personId).name.toLowerCase().includes(q)).map(a => personRow(a, s,
-    isPresent(a) || a.checkedOutAt || a.noShow || phase(s, Date.now()) === 'ended' ? personActions(a, s) : html`<button class="primary" data-act="in" data-id="${a.id}">Check in</button>`, true))}</ul>`;
+const SCANNED = {
+  in: (w, x) => ['green', `Checked in at ${w}`, `Until ${clock(x.end)}. Check-out happens by itself.`], back: (w, x) => ['green', `Back at ${w}`, `Until ${clock(x.end)}. Check-out happens by itself.`],
+  here: w => ['green', `Already checked in at ${w}`, 'Nothing more to do.'], early: (w, x) => ['yellow', 'Too early', `${w}, ${when(x.start, x.end)}. Check-in opens at ${clock(x.start - EARLY)}.`],
+  replaced: w => ['yellow', 'Their spot is taken', `Someone else is at ${w} now.`], none: () => ['yellow', 'Not on a shift', 'Nothing is planned for them.'], refused: () => ['yellow', 'Not approved', 'This person is not approved for this event.'],
+};
+/** What a scan did, in words. The server has already done it. */
+function scanResult(r) {
+  const p = byId(S.ev.people, r.personId), a = r.assignmentId && byId(S.ev.assignments, r.assignmentId), s = a && byId(S.ev.shifts, a.shiftId);
+  if (!p || (r.assignmentId && !s)) return '';
+  const [tone, title, text] = SCANNED[r.kind](s && postOf(s).name, s);
+  return html`<div class="scanned ${tone}" role="status"><span class="av ${tone === 'green' ? 'here' : ''}">${face(p.name, tone === 'green' ? 'happy' : 'ok')}</span><div><h2>${p.name}</h2><p><b>${title}</b></p><p>${text}</p></div></div>`;
 }
-function scannedCard(p, now) {
-  const m = relevantAssignment(S.ev, p.id, now);
-  const next = S.ev.assignments.filter(a => a.personId === p.id && !a.noShow && !a.checkedInAt).map(a => byId(S.ev.shifts, a.shiftId)).filter(s => s.start > now).sort((a, b) => a.start - b.start)[0];
-  const here = m && isPresent(m.a);
-  return html`<section class="scanned ${here ? 'green' : m ? 'ready' : 'yellow'}"><span class="face-id" aria-hidden="true">${face(p.name, here ? 'happy' : 'ok')}</span><div><h2>${p.name}</h2>
-    ${m ? html`<p><b>${postOf(m.shift).name}</b>${postOf(m.shift).location && `, ${postOf(m.shift).location}`}<br>${when(m.shift.start, m.shift.end)}</p>${here ? html`<p>Checked in at ${clock(m.a.checkedInAt)}</p>` : ''}`
-      : html`<p>${p.status !== 'approved' ? 'This person is not approved for this event.' : next ? `Too early. The next shift is ${postOf(next).name}, ${when(next.start, next.end)}.` : 'No shift to check in to right now.'}</p>`}</div>
-    <div class="row">${m ? html`<button class="big ${here ? '' : 'primary'}" data-act="${here ? 'out' : 'in'}" data-id="${m.a.id}">${here ? 'Check out' : 'Check in'}</button>` : ''}<button class="big ${here || !m ? 'primary' : ''}" data-act="scan">Scan next</button><button class="big quiet" data-act="clear-scan">Close</button></div></section>`;
+async function openPass(token) {
+  const r = await api('POST', '/scan', { token });
+  if (S.ev?.event.id !== r.eventId) await selectEvent(r.eventId); else await refresh();
+  S.scan = r;
+  navigator.vibrate?.(['in', 'back', 'here'].includes(r.kind) ? 80 : [60, 60, 60]);
+  return r;
 }
 async function scan() {
-  let cam, stop = false;
-  const d = openDialog(html`<h2>Scan a volunteer pass</h2><video playsinline muted></video><p class="error" role="alert"></p>
-    <form class="row"><input name="code" aria-label="Pass link or code" placeholder="Or paste a pass link"><button type="submit">Find</button><button type="button" data-x>Close</button></form>`,
-  { onClose: () => { stop = true; cam?.getTracks().forEach(t => t.stop()); } });
-  const err = $('.error', d), v = $('video', d);
+  let cam, stop = false, last = '', busy = false;
+  const d = openDialog(html`<button class="x" data-x aria-label="Close">${icon('x')}</button><h2>Scan codes</h2><div class="cam"><video playsinline muted></video><i aria-hidden="true"></i></div><div data-result><p class="hint">Hold the code in the frame. You can scan one person after another.</p></div><p class="error" role="alert"></p>
+    <details class="nocam"><summary>No camera?</summary><form class="row"><input name="code" aria-label="Pass link or code" placeholder="Paste a pass link"><button type="submit">Check in</button></form></details>`,
+  { onClose: () => { stop = true; cam?.getTracks().forEach(t => t.stop()); render(); } });
+  const err = $('.error', d), v = $('video', d), noCam = text => { $('.cam', d).remove(); $('[data-result]', d).innerHTML = ''; err.textContent = text; $('.nocam', d).open = true; };
   const found = async text => {
+    if (busy) return;
     const t = /(?:\/(?:checkin|pass)\/)?([\w-]{20,})\/?$/.exec(text.trim())?.[1];
-    if (!t) { err.textContent = 'That is not a volunteer pass.'; return false; }
-    try { await openPass(t); d.close(); return true; } catch (e) { err.textContent = e.message; return false; }
+    err.textContent = '';
+    if (!t) { err.textContent = 'That is not a volunteer pass.'; return; }
+    busy = true;
+    try { $('[data-result]', d).innerHTML = scanResult(await openPass(t)); } catch (e) { err.textContent = e.message; last = ''; }
+    busy = false;
   };
   $('[data-x]', d).onclick = () => d.close();
-  $('form', d).onsubmit = e => { e.preventDefault(); found(e.target.code.value); };
-  if (!navigator.mediaDevices) { v.remove(); err.textContent = "The camera needs a secure (https) address. You can also scan with the phone's own camera app while signed in here."; return; }
+  $('form', d).onsubmit = async e => { e.preventDefault(); await found(e.target.code.value); e.target.reset(); };
+  if (!navigator.mediaDevices) return noCam("The camera needs a secure (https) address. Scanning with the phone's own camera app works too, while you are signed in here.");
   try {
     await loadScanner();
     cam = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
     if (stop) { cam.getTracks().forEach(t => t.stop()); return; }
     v.srcObject = cam;
     await v.play();
-  } catch { v.remove(); err.textContent = 'The camera is not available. Allow camera access, or paste the pass link.'; return; }
+  } catch { if (!stop) noCam('The camera is not available. Allow camera access and try again.'); return; }
   const c = document.createElement('canvas'), x = c.getContext('2d', { willReadFrequently: true });
-  let last = '';
   const tick = async () => {
     if (stop) return;
-    if (v.videoWidth) {
+    if (v.videoWidth && !busy) {
       const k = Math.min(1, 640 / v.videoWidth);
       c.width = v.videoWidth * k; c.height = v.videoHeight * k;
       x.drawImage(v, 0, 0, c.width, c.height);
       const r = window.jsQR(x.getImageData(0, 0, c.width, c.height).data, c.width, c.height, { inversionAttempts: 'dontInvert' });
-      if (r?.data && r.data !== last) { last = r.data; if (await found(r.data)) return; }
+      if (r?.data && r.data !== last) { last = r.data; await found(r.data); } // the same code is not read twice in a row
     }
     setTimeout(tick, 120);
   };
   tick();
-}
-async function openPass(token) {
-  const r = await api('GET', `/lookup/${token}`);
-  if (S.ev?.event.id !== r.eventId) await selectEvent(r.eventId); else await refresh();
-  S.scanned = r.personId;
-  go('checkin');
 }
 
 // ---- history ----
@@ -348,7 +358,7 @@ function history_() {
     const d = day(l.at), h = d !== last ? html`<li class="day">${d}</li>` : '';
     last = d;
     return html`${h}<li><span class="disc" title="${KINDS[l.kind]}">${icon(KIND_ICON[l.kind], 16)}</span><span><b>${l.actor}</b> ${withTimes(l.text)}</span><time>${clock(l.at)}</time></li>`;
-  })}</ol>${S.more ? html`<button class="wide" data-act="more-log">Show older</button>` : ''}` : html`<p class="calm">${icon('history', 24)}Nothing recorded that matches.</p>`}`;
+  })}</ol>${S.more ? html`<button class="wide" data-act="more-log">Show older</button>` : ''}` : html`<p class="calm">${thing('moon', 52)}Nothing recorded that matches.</p>`}`;
 }
 
 // ---- panels: shift and person ----
@@ -371,13 +381,13 @@ function shiftPanel(id, replacing = null) {
     const show = st.phase !== 'ended' && (oldP || st.open);
     const list = show ? candidates(S.ev, shift, now, oldP ? old.id : null).filter(c => c.person.id !== oldP?.id) : [];
     const free = list.filter(c => !c.warnings.length).length;
-    return html`${closeBtn}<h2 class="named">${tile(post)}${post.name}</h2><p>${when(shift.start, shift.end)}${post.location && `, ${post.location}`}</p><p class="stat">${badge(st.level)} ${st.reason}</p>
+    return html`${closeBtn}<h2 class="named">${tile(post)}${post.name}</h2><p>${when(shift.start, shift.end)}${post.location && `, ${post.location}`}</p><p class="stat">${chip(st)} ${st.phase === 'ended' ? '' : st.reason}</p>
       ${roster(shift)}
       ${show ? html`<div class="head"><h3>${oldP ? `Replace ${oldP.name} with` : `Fill ${plural(st.open, 'open spot')}`}</h3>
         ${!oldP && free ? html`<button class="primary sm" data-act="fill" data-id="${id}">Assign best ${Math.min(free, st.open)}</button>` : ''}${oldP ? html`<button class="sm" data-act="shift" data-id="${id}">Cancel</button>` : ''}</div>
-        ${list.length ? html`<ul class="roster cand">${list.map(c => html`<li>${avatar(c.person.name)}<div class="who col"><b>${c.person.name}</b><span class="hint">${c.warnings.length ? html`<span class="warn">${unclear(c.person) ? `“${c.person.availText}”` : 'Not available for all of it'}</span>` : c.prefers ? 'Asked for this post' : 'Free'}, ${c.hours ? `${+c.hours.toFixed(1)} h scheduled` : 'no shifts yet'}</span></div>
-          <button class="sm" data-act="choose" data-id="${c.person.id}" data-shift-id="${id}" data-old="${oldP ? old.id : ''}">${oldP ? 'Replace' : 'Assign'}</button></li>`)}</ul>` : html`<p class="hint">No approved volunteer is free at this time.</p>`}` : ''}
-      <footer class="row"><button data-act="edit-shift" data-id="${id}">Edit shift</button><button class="danger" data-act="del-shift" data-id="${id}">Delete shift</button></footer>`;
+        ${list.length ? html`<ul class="roster cand">${(S.allFree ? list : list.slice(0, 5)).map(c => html`<li>${avatar(c.person.name)}<div class="who col"><b>${c.person.name}</b><span class="hint">${c.warnings.length ? html`<span class="warn">${unclear(c.person) ? `“${c.person.availText}”` : 'Not available for all of it'}</span>` : c.prefers ? 'Asked for this post' : 'Free'}, ${c.hours ? `${+c.hours.toFixed(1)} h scheduled` : 'no shifts yet'}</span></div>
+          <button class="sm" data-act="choose" data-id="${c.person.id}" data-shift-id="${id}" data-old="${oldP ? old.id : ''}">${oldP ? 'Replace' : 'Assign'}</button></li>`)}</ul>${list.length > 5 ? html`<button class="quiet sm" data-act="flip" data-id="allFree">${S.allFree ? 'Show fewer' : `Show all ${list.length}`}</button>` : ''}` : html`<p class="hint">No approved volunteer is free at this time.</p>`}` : ''}
+      <footer class="row">${now >= shift.start && now < shift.end + HOUR ? more('longer', '', [15, 30, 60, 120].map(m => html`<button data-act="extend" data-id="${id}" data-min="${m}">${m < 60 ? `${m} min` : plural(m / 60, 'hour')} longer</button>`), { text: html`${icon('clock', 18)}Runs longer`, cls: 'up' }) : ''}<button class="sm" data-act="edit-shift" data-id="${id}">${icon('pencil', 16)}Edit shift</button>${more('s-more', 'More for this shift', [html`<button class="danger" data-act="del-shift" data-id="${id}">Delete shift</button>`], { cls: 'up' })}</footer>`;
   };
   openPanel(draw);
 }
@@ -395,8 +405,8 @@ function personPanel(id) {
       <p><a href="mailto:${p.email}">${p.email}</a>${p.phone && html`<br><a href="tel:${p.phone}">${p.phone}</a>`}</p>
       <p>Prefers: ${prefName(p)}<br>Available: ${availability(p)}</p>${p.notes && html`<p class="note">${p.notes}</p>`}
       <h3>Shifts</h3>${mine.length ? html`<ul class="roster">${mine.map(({ a, s }) => html`<li><div class="who col"><button class="link" data-act="shift" data-id="${s.id}">${postOf(s).name}</button><span class="hint">${when(s.start, s.end)}, ${attendance(a, s).text}</span></div>${rateStars(a, s) || ''}</li>`)}</ul>` : html`<p class="hint">Not scheduled yet.</p>`}
-      ${g?.shifts ? html`<h3>Contribution</h3><div class="vcard contrib">${levelCard(g)}${stats(g)}<div class="minis">${g.badges.filter(b => b.at).map(b => medal(b.key, { size: 44, label: badgeOf(b.key).name }))}</div></div>` : ''}
-      ${p.status === 'approved' ? html`<h3>Check-in pass</h3><div class="qr" data-qr="${p.token}"></div><button data-act="copy-pass" data-id="${p.id}">${icon('copy', 18)}Copy personal link</button><button class="quiet" data-act="reset-access" data-id="${p.id}">New link</button><p class="hint">The link opens ${p.name}'s own volunteer page. ${p.hasLogin ? 'They can also sign in with their email and password.' : 'They can set a password there to sign in without the link.'}</p>` : ''}
+      <div class="folds">${g?.shifts ? html`<details id="p-con"><summary>Contribution<span class="count">${g.level.name}</span></summary><div class="vcard contrib">${levelCard(g)}${stats(g)}<div class="minis">${g.badges.filter(b => b.at).map(b => medal(b.key, { size: 44, label: badgeOf(b.key).name }))}</div></div></details>` : ''}
+      ${p.status === 'approved' ? html`<details id="p-pass"><summary>Check-in code and link</summary><div class="qr" data-qr="${p.token}"></div><button data-act="copy-pass" data-id="${p.id}">${icon('copy', 18)}Copy personal link</button><button class="quiet" data-act="reset-access" data-id="${p.id}">New link</button><p class="hint">The link opens ${p.name}'s own volunteer page. ${p.hasLogin ? 'They can also sign in with their email and password.' : 'They can set a password there to sign in without the link.'}</p></details>` : ''}</div>
       <footer class="row"><button data-act="edit-person" data-id="${p.id}">Edit</button>${p.status !== 'approved' ? html`<button class="primary" data-act="approve" data-id="${p.id}">Approve</button>` : ''}${p.status !== 'declined' ? html`<button class="danger" data-act="decline" data-id="${p.id}">Decline</button>` : ''}</footer>`;
   });
   paintQr();
@@ -419,13 +429,14 @@ const times = (s, e) => html`<div class="two"><label>Starts<input type="datetime
 function eventForm(e) {
   const t = new Date(); t.setDate(t.getDate() + 7); t.setHours(9, 0, 0, 0);
   form(e ? 'Edit event' : 'New event', html`<label>Name<input name="name" required maxlength="120" value="${e?.name}"></label><label>Location<input name="location" maxlength="120" value="${e?.location}"></label>${times(e?.start ?? t.getTime(), e?.end ?? t.getTime() + 8 * HOUR)}
-    <h3 style="margin:8px 0 0">For the volunteers' Info page</h3><label>Where to go first<input name="meet" maxlength="200" value="${e?.meet}" placeholder="Registration desk at the main gate"></label>
+    <div class="folds"><details><summary>For the volunteers' Info page</summary><div class="fields"><label>Where to go first<input name="meet" maxlength="200" value="${e?.meet}" placeholder="Registration desk at the main gate"></label>
     <div class="two"><label>Contact person<input name="contact" maxlength="120" value="${e?.contact}"></label><label>Phone<input name="contactPhone" type="tel" maxlength="40" value="${e?.contactPhone}"></label></div>
     <label>What to bring <span class="opt">separate with commas</span><input name="bring" maxlength="500" value="${e?.bring}" placeholder="Water bottle, warm clothes"></label>
-    <label>Good to know<textarea name="info" rows="3" maxlength="4000" placeholder="Parking, food, dress code">${e?.info}</textarea></label>
+    <label>Good to know<textarea name="info" rows="3" maxlength="4000" placeholder="Parking, food, dress code">${e?.info}</textarea></label></div></details>
+    <details><summary>Choosing shifts and filling gaps</summary><div class="fields">
     <label class="check"><input type="checkbox" name="selfSignup" ${!e || e.selfSignup ? 'checked' : ''}><span>Volunteers can choose their own shifts<span class="opt">Approved volunteers take free spots and replace each other. You can still change everything.</span></span></label>
     <fieldset class="modes"><legend>Automatic filling<span class="opt">When a spot is open, the app looks for the best volunteer: free at that time, a fair share of hours, the post they asked for</span></legend>
-      ${Object.entries(FILL_MODES).map(([k, l]) => html`<label class="mode"><input type="radio" name="fillMode" value="${k}" ${(e?.fillMode || 'off') === k ? 'checked' : ''}><span><b>${l}</b><span class="opt">${MODE_HINT[k]}</span></span></label>`)}</fieldset>`,
+      ${Object.entries(FILL_MODES).map(([k, l]) => html`<label class="mode"><input type="radio" name="fillMode" value="${k}" ${(e?.fillMode || 'off') === k ? 'checked' : ''}><span><b>${l}</b><span class="opt">${MODE_HINT[k]}</span></span></label>`)}</fieldset></div></details></div>`,
     e ? 'Save' : 'Create event', async f => {
       const r = await api(e ? 'PATCH' : 'POST', e ? `/events/${e.id}` : '/events', { ...f, start: fromInput(f.start), end: fromInput(f.end), selfSignup: f.selfSignup === 'on' });
       S.events = await api('GET', '/events');
@@ -553,7 +564,13 @@ const ACT = {
     if (!r) return false;
     toast('Problem logged on the dashboard');
   },
-  'all-plans': redraw(() => { S.allPlans = !S.allPlans; }),
+  flip: redraw(k => { S[k] = !S[k]; }),
+  gaps: () => { S.only = true; go('schedule'); return false; },
+  extend: async (id, el) => {
+    const end = byId(S.ev.shifts, id).end + el.dataset.min * MIN;
+    await api('POST', `/shifts/${id}/extend`, { minutes: +el.dataset.min });
+    toast(`Runs until ${clock(end)}. Check-out moves along`);
+  },
   'auto-seen': redraw(id => { localStorage.setItem(`auto-seen:${S.ev.event.id}`, id); }),
   'fp-approve': async id => {
     const r = proposals()[+id], who = byId(S.ev.people, r.option.steps.at(-1).personId);
@@ -571,27 +588,14 @@ const ACT = {
     if (note === null) return false;
     await api('POST', `/incidents/${id}`, { action: 'solve', note }); toast('Marked as solved');
   },
-  urgent: async id => {
-    const a = byId(S.ev.assignments, id), p = byId(S.ev.people, a.personId), first = p.name.split(' ')[0], on = isPresent(a);
-    const ok = await urgentDialog({
-      title: `${p.name} can't ${on ? 'stay' : 'come'}?`,
-      text: `Use this when ${first} tells you something came up. ${on ? `${first} is checked out,` : 'Their spot opens,'} the alert goes to the top of the dashboard and free volunteers are asked to step in.`,
-      submit: 'Raise the alert', send: f => api('POST', `/assignments/${id}/urgent`, f),
-    });
-    if (!ok) return false;
-    heard.add(`urgent-${id}`);
-    toast(`Alert raised. ${first}'s spot is open`);
-  },
-  confirm: att('confirm', 'worked this shift, recorded'), in: att('in', 'is checked in'), out: att('out', 'is checked out'), noshow: att('noshow', 'is marked as a no-show'), undo: att('undo', 'is back to the previous status'),
+  confirm: att('confirm', 'worked this shift, recorded'), in: att('in', 'is checked in'), out: att('out', 'is off this shift, the spot is open'), noshow: att('noshow', 'is off this shift'), undo: att('undo', 'is back on this shift'),
   toggle: redraw(id => { S.open.delete(+id) || S.open.add(+id); }),
-  'all-alerts': redraw(() => { S.allAlerts = !S.allAlerts; }),
   day: redraw(id => { S.day = +id; }),
   only: redraw(id => { S.only = id === '1'; }),
   bench: redraw(() => { S.bench = !S.bench; S.picked = null; S.pq = ''; }),
   vf: redraw(id => { S.vf = id; }),
   pick: redraw(id => { S.picked = S.picked === +id ? null : +id; }),
-  'clear-scan': redraw(() => { S.scanned = null; }),
-  shift: id => { shiftPanel(+id); return false; },
+  shift: id => { S.allFree = false; shiftPanel(+id); return false; },
   person: id => { personPanel(+id); return false; },
   replace: id => { shiftPanel(byId(S.ev.assignments, id).shiftId, +id); return false; },
   close: () => { panel?.el.close(); return false; },
@@ -665,7 +669,7 @@ const ACT = {
 async function act(el) {
   const fn = ACT[el.dataset.act];
   if (!fn || el.disabled) return;
-  $('.menu')?.removeAttribute('open');
+  closeMenus();
   el.disabled = true;
   try { if (await fn(el.dataset.id, el) !== false) await refresh(); } catch (e) {
     toast(e.message, true);
@@ -677,8 +681,11 @@ document.addEventListener('click', e => {
   const nav = e.target.closest('[data-view]');
   if (nav) { e.preventDefault(); if (nav.dataset.view === 'history') S.hp = ''; go(nav.dataset.view); return; }
   const el = e.target.closest('[data-act]');
-  if (el) act(el); else if (!e.target.closest('.menu')) $('.menu')?.removeAttribute('open');
+  closeMenus(e.target.closest('.menu, .pop'));
+  if (el) act(el);
 });
+const closeMenus = except => document.querySelectorAll('.menu[open], .pop[open]').forEach(m => { if (m !== except) m.removeAttribute('open'); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('.pop[open]')) { e.preventDefault(); closeMenus(); } });
 let typing;
 document.addEventListener('input', e => {
   const k = e.target.dataset?.input;
@@ -735,14 +742,14 @@ document.addEventListener('dragend', () => { dragging = null; render(); });
 const isDark = () => document.documentElement.dataset.theme === 'dark';
 const VIEW_ICON = { dashboard: 'layout-dashboard', schedule: 'calendar-range', volunteers: 'users', checkin: 'qr-code', history: 'history' };
 function shell() {
-  const { event, people, posts } = S.ev, now = Date.now();
-  const red = posts.filter(p => postStatus(p, S.ev, now).level === 'red').length, pending = people.filter(p => p.status === 'pending').length;
-  const note = { dashboard: red && html`<span class="n alarm">${red}<span class="sr"> critical</span></span>`, volunteers: pending && html`<span class="n">${pending}<span class="sr"> to review</span></span>` };
+  const { event, people } = S.ev;
+  const problems = buildAlerts(S.ev, Date.now()).filter(a => a.when === 'now'), pending = people.filter(p => p.status === 'pending').length;
+  const note = { dashboard: problems.length > 0 && html`<span class="n ${toneOf(problems) === 'red' ? 'alarm' : 'heed'}">${problems.length}<span class="sr"> to look at now</span></span>`, volunteers: pending && html`<span class="n">${pending}<span class="sr"> to review</span></span>` };
   return html`<a class="skip" href="#main">Skip to content</a><header class="side">
     <a class="brand" href="/e/${event.id}/dashboard" data-view="dashboard">${mark()}<span>Volunteer desk</span></a>
     <label class="ev"><span>Event</span><select id="event" data-change="event">${S.events.map(e => html`<option value="${e.id}" ${e.id === event.id ? 'selected' : ''}>${e.name}</option>`)}</select></label>
     <nav aria-label="Main">${Object.entries(VIEWS).map(([k, l]) => html`<a href="/e/${event.id}/${k}" data-view="${k}" class="${k === 'checkin' ? 'mid' : ''}" ${k === S.view ? html`aria-current="page"` : ''}>${icon(VIEW_ICON[k], 22)}<span>${l}</span>${note[k] || ''}</a>`)}</nav>
-    <details class="menu"><summary>${avatar(S.user.name)}<span>${S.user.name}<small class="role">Organizer</small></span></summary><div><button data-act="edit-event">${icon('pencil', 18)}Edit this event</button><button data-act="new-event">${icon('plus', 18)}New event</button><button data-act="team">${icon('users', 18)}Organizers</button><button data-act="theme">${icon('sun-moon', 18)}${isDark() ? 'Light theme' : 'Dark theme'}</button><button class="apart" data-act="logout">${icon('log-out', 18)}Sign out</button></div></details></header>
+    <details class="menu" id="me"><summary>${avatar(S.user.name)}<span>${S.user.name}<small class="role">Organizer</small></span></summary><div><button data-act="edit-event">${icon('pencil', 18)}Edit this event</button><button data-act="new-event">${icon('plus', 18)}New event</button><button data-act="team">${icon('users', 18)}Organizers</button><button data-act="theme">${icon('sun-moon', 18)}${isDark() ? 'Light theme' : 'Dark theme'}</button><button class="apart" data-act="logout">${icon('log-out', 18)}Sign out</button></div></details></header>
     <div class="stage">${S.offline ? html`<p class="offline" role="alert">${icon('wifi-off', 20)}Connection lost. You are seeing the last known state. Reconnecting…</p>` : ''}
     <main id="main" tabindex="-1">${{ dashboard, schedule, volunteers, checkin, history: history_ }[S.view]()}</main></div>`;
 }
@@ -752,10 +759,12 @@ function put(el, content) {
   const sel = !inside ? null : f.id ? `#${f.id}` : ds.act ? `[data-act="${ds.act}"]${ds.id ? `[data-id="${ds.id}"]` : ''}` : ds.view ? `[data-view="${ds.view}"]` : null;
   const caret = inside && f.matches('input[type=search]') ? [f.selectionStart, f.selectionEnd] : null;
   const pos = ['#board', '.bench ul', '.scroll'].map(s => [s, $(s, el)]).filter(x => x[1]).map(([s, n]) => [s, n.scrollLeft, n.scrollTop]);
-  const menu = $('.menu', el)?.open, top = el.scrollTop;
+  // Folded parts keep the state the person gave them.
+  const folds = new Map([...el.querySelectorAll('details[id]')].map(d => [d.id, d.open])), top = el.scrollTop;
   el.innerHTML = content;
+  settle(el);
   for (const [s, l, t] of pos) { const n = $(s, el); if (n) { n.scrollLeft = l; n.scrollTop = t; } }
-  if (menu) $('.menu', el).open = true;
+  for (const d of el.querySelectorAll('details[id]')) if (folds.has(d.id)) d.open = folds.get(d.id);
   el.scrollTop = top;
   const n = sel && $(sel, el);
   if (n) { n.focus({ preventScroll: true }); if (caret) n.setSelectionRange(...caret); }
@@ -771,7 +780,7 @@ function go(view) {
   const url = `/e/${S.ev.event.id}/${S.view}`;
   if (location.pathname !== url) history.pushState(null, '', url);
   S.picked = null;
-  if (S.view !== 'checkin') S.scanned = null;
+  if (S.view !== 'checkin') S.scan = null;
   render();
   window.scrollTo(0, 0);
   $('#main')?.focus({ preventScroll: true }); // tells screen readers the page changed
@@ -817,7 +826,7 @@ async function selectEvent(id) {
   const st = await api('GET', `/events/${id}/state`);
   S.ev = st;
   announceUrgent(true); // what was already there when the event opened is on the dashboard, not news
-  S.open.clear(); S.scanned = S.picked = S.day = null; S.hp = '';
+  S.open.clear(); S.scan = S.picked = S.day = null; S.hp = '';
   localStorage.setItem('event', id);
   listen(id);
 }
@@ -861,7 +870,12 @@ function listen(id) {
   };
 }
 // Statuses depend on the clock, so redraw even when no data changes.
-setInterval(() => { if (!document.hidden) render(); }, 30_000);
+// When a shift ends, the next request closes it on the server, so ask for the result.
+setInterval(() => {
+  if (document.hidden || !S.ev) return;
+  const now = Date.now(), over = S.ev.assignments.some(a => isPresent(a) && byId(S.ev.shifts, a.shiftId).end <= now);
+  if (over) refresh().catch(() => {}); else render();
+}, 30_000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.ev) refresh().catch(() => {}); });
 window.addEventListener('popstate', () => { if (S.ev) start(); });
 
@@ -894,7 +908,8 @@ async function start() {
   S.user = me.user; S.poll = me.poll;
   S.events = await api('GET', '/events');
   if (a === 'checkin' && b) {
-    try { return await openPass(b); } catch (e) { toast(e.message, true); }
+    // Scanned with the phone's own camera: the same one step. The address changes to the Check-in page, so reloading does not scan again.
+    try { await openPass(b); history.replaceState(null, '', `/e/${S.ev.event.id}/checkin`); return go('checkin'); } catch (e) { toast(e.message, true); }
   }
   if (!S.events.length) {
     app.innerHTML = html`<div class="gate">${gateArt('Every post covered', 'See who is here, who is late and what needs you next.')}<main class="gate-form"><h1>Create your first event</h1><p class="lead">Start by creating your event. Then add posts, shifts and volunteers.</p><button class="primary big" data-act="new-event">${icon('plus')}Create an event</button></main></div>`;

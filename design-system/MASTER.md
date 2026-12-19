@@ -4,15 +4,16 @@ Friendly, calm and easy to read. Tokens live at the top of `public/style.css`.
 
 ## Rules
 
-1. **Every person has a face.** Same name, same colour, shape and eyes, on every screen (`face()` in `public/lib.js`). The face shows the state: smiling with a green tick is here, plain is expected, worried with a red mark is late, eyes closed is gone. The words are always next to it or in its label.
+1. **Every person has a face.** Same name, same colour, shape and eyes, on every screen (`face()` in `public/lib.js`). The face shows the state: smiling with a green tick is here, plain is expected, worried with an amber mark is late, eyes closed is gone. The words are always next to it or in its label.
 2. **Every post has a wristband colour**: a solid tile with its letter, a line under its calendar column and a strip down the left of each shift. Six strong hues (`--p0` to `--p5`), never red, amber or green, and never for status.
 3. **Red, amber and green only ever mean status**, always with an icon and words.
 4. **A free spot is a button.** A dashed circle with a plus. Nobody should have to work out where a gap is.
 5. **Show, then tell.** The schedule uses position, colour and faces. Names and details appear on hover or tap, not all at once.
 6. **Order by urgency**: state of the event, then what to do next, then all posts.
-7. **Something came up is the one red button.** A filled red button only starts an urgent alert; the alert, the call for help and the calendar chip use the same red as Critical. The reason is for organizers only.
-8. **Motion lives on the sign-in art only.** The faces tell the headline once (arrive, the open spot is filled, the worried face cheers up), then the whole team starts bouncing for joy and never stops: one shared beat (.66s) with squash and stretch, each face its own height and lean, phased diagonally so it moves like one team, with a ground shadow that shrinks in the air, and every couple of seconds one face leaps higher. Layers keep the motions apart: the cell enters, .jump bounces, the face itself leaps when clicked. They also blink now and then, follow the pointer with their eyes and close them while a password is typed. Clicking a face makes it jump with squash and stretch and ring its own glockenspiel note (major pentatonic, so any order sounds right); the others answer in a ripple and a note floats up. Signing in, the team cheers you in, with a chord only if sound was already started by a click. No sound ever plays without a click. Transform and opacity only, one easing curve, and the markup is the finished picture so reduced motion shows it straight away. The app itself stays still.
+7. **Now and next never mix, and a thin shift is not an alarm.** Words for now: Waiting (nobody yet), Filling up (from the first check-in), Running. Words for next: Ready, Needs people. Both use amber and green only. Red is kept for people asking for help: an urgent alert during a shift, or a problem marked "Needs help now". Filled red buttons only start a volunteer's urgent alert.
+8. **The team is alive where people arrive, wait or celebrate.** On the sign-in page the faces tell the headline once (arrive, the open spot is filled, the worried face cheers up), then the whole team starts bouncing for joy and never stops: one shared beat (.66s) with squash and stretch, each face its own height and lean, phased diagonally so it moves like one team, with a ground shadow that shrinks in the air, and every couple of seconds one face leaps higher. Layers keep the motions apart: the cell enters, .jump bounces, the face itself leaps when clicked. They also blink now and then, follow the pointer with their eyes and close them while a password is typed. Clicking a face makes it jump with squash and stretch and ring its own glockenspiel note (major pentatonic, so any order sounds right); the others answer in a ripple and a note floats up. Signing in, the team cheers you in, with a chord only if sound was already started by a click. No sound ever plays without a click. Transform and opacity only, one easing curve, and the markup is the finished picture so reduced motion shows it straight away. In the app the same faces (`scene()` in `public/art.js`) have their own game on each page, always silent: on the Dashboard they keep a ball in the air while shifts run, doze while nothing does and look around worried when someone needs help; on Account teammates peek up from behind the edge; on Info and the application page the team sways and a wave runs through; on My code they look over the top of the card, and dance once you are checked in; on Badges you juggle three stars; on Team the top three jump under a little confetti; on Check-in they walk past the scanner and come out with a tick. On phones there are four big faces instead of six, cut off by the edge; they look where the page scrolls, and a tap sends a wave through the row. The sign-in page shows five of the team there. Real names come first. The games run on the clock of the page (`settle()`), so a refresh never restarts them. One scene per page. Lists, calendars, dialogs and the Schedule stay still.
 9. **Friendly, not silly.** Short and warm wording; no jokes where something is wrong.
+10. **The app does the routine.** If the schedule and a scan already say it, no button asks for it. One main action per page; rare ones sit behind the three dots (`.pop`) or a fold (`.folds`).
 
 ## Foundations
 
@@ -32,9 +33,17 @@ Friendly, calm and easy to read. Tokens live at the top of `public/style.css`.
 
 Light is the default on every device. Dark is a choice in the account menu.
 
+## Illustrations
+
+All in `public/art.js`, drawn like the faces: flat soft shapes in the face colours, two eyes, a small mouth, no outlines, always hidden from screen readers because the words are next to them.
+
+- `booth()`: a post as a market booth, its wristband colour on the awning, its team behind the counter. Only on the volunteers' Info page (who works where); the dashboard uses plain post cards.
+- `portrait()`: a volunteer's own character with a hat for their level. Account and the application page.
+- `thing()`: objects with a face (scanner, tent, bag, cup, cone and so on) for empty states, the Info page and Check-in. Never inside lists, menus or next to a status; Lucide icons do that work.
+
 ## Schedule
 
-A day calendar: time runs down, one column per post in the post's colour, a line for now. Inside a block: its time, one status chip (icon always, the word Critical, At risk or On track when the block is wide enough), one face per person, one dashed circle per free spot. Nothing else. Finished shifts keep a faint post colour so they stay readable. The legend lists the status chips and the face marks.
+A day calendar: time runs down, one column per post in the post's colour, a line for now. Inside a block: its time, one status chip (icon always, with the word when something is missing and the block is wide enough), one face per person, one dashed circle per free spot. Nothing else. Finished shifts keep a faint post colour so they stay readable. The legend lists the status chips and the face marks.
 
 - "Needs people" shows only shifts with free spots, and only their posts.
 - "People" opens the list to drag from; it is closed by default.

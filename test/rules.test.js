@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { HOUR, MIN, shiftStatus, postStatus, buildAlerts, checkAssign, candidates, relevantAssignment } from '../shared/rules.js';
+import { HOUR, MIN, shiftStatus, postStatus, buildAlerts, checkAssign, candidates, relevantAssignment, deskCheck, isMissed, labelOf, urgentShifts } from '../shared/rules.js';
 
 const T = 1_800_000_000_000;
 const person = (id, x = {}) => ({ id, name: `P${id}`, status: 'approved', preferredPostId: null, availStart: null, availEnd: null, busy: [], ...x });
@@ -13,18 +13,23 @@ const make = (assignments = []) => ({
 const four = (x = () => ({})) => [1, 2, 3, 4].map(i => asg(i, 1, i, x(i)));
 const level = (a, now) => { const s = make(a); return shiftStatus(s.shifts[0], s.assignments, now).level; };
 
-test('upcoming colour follows filled spots and closeness to the start', () => {
+test('a shift ahead is ready or needs people, and never critical', () => {
   const early = T - 5 * HOUR;
   assert.equal(level(four(), early), 'green');
   assert.equal(level(four().slice(0, 2), early), 'yellow');
-  assert.equal(level(four().slice(0, 1), early), 'red');
-  assert.equal(level(four().slice(0, 3), T - 2 * HOUR), 'red', 'any gap within two hours is critical');
+  assert.equal(level([], T - MIN), 'yellow', 'not even a minute before the start');
+  const s = make(four().slice(0, 3)), row = now => shiftStatus(s.shifts[0], s.assignments, now);
+  assert.deepEqual([labelOf(row(early)), labelOf(row(T + HOUR)), labelOf(row(T + 9 * HOUR))], ['Needs people', 'Waiting', 'Ended']);
+  assert.deepEqual(urgentShifts(s, T - 2 * HOUR).map(x => x.id), [1], 'but volunteers are asked to step in');
+  assert.deepEqual(urgentShifts(s, early), []);
 });
 test('live colour follows who is actually present after the grace period', () => {
   const here = n => four(i => (i <= n ? { checkedInAt: T } : {}));
   assert.equal(level(here(0), T + 9 * MIN), 'green');
-  assert.equal(level(here(0), T + 10 * MIN), 'red');
+  assert.equal(level(here(0), T + 10 * MIN), 'yellow', 'a thin shift is never an alarm');
   assert.equal(level(here(2), T + HOUR), 'yellow');
+  const one = make(here(1));
+  assert.equal(labelOf(shiftStatus(one.shifts[0], one.assignments, T + HOUR)), 'Filling up', 'one check-in is enough to leave Waiting');
   assert.equal(level(here(4), T + HOUR), 'green');
   assert.equal(level(here(4), T + 4 * HOUR), 'none');
 });
@@ -32,10 +37,13 @@ test('no-shows and early leavers open a spot', () => {
   const s = make(four(i => (i === 1 ? { noShow: true } : i === 2 ? { checkedInAt: T, checkedOutAt: T + HOUR } : { checkedInAt: T })));
   assert.equal(shiftStatus(s.shifts[0], s.assignments, T + 2 * HOUR).open, 2);
 });
-test('a post is as healthy as its worst shift', () => {
-  const s = make([asg(1, 2, 1)]);
-  assert.equal(postStatus(s.posts[0], s, T - 9 * HOUR).level, 'red');
-  assert.equal(postStatus(s.posts[1], s, T - 9 * HOUR).level, 'green');
+test('a post keeps now and next apart', () => {
+  const s = make([...four(() => ({ checkedInAt: T }))]);
+  s.shifts.push({ id: 3, postId: 1, start: T + 4 * HOUR, end: T + 8 * HOUR, needed: 2 });
+  const p = postStatus(s.posts[0], s, T + 3.5 * HOUR);
+  assert.deepEqual([p.level, p.now.level, p.next.level, p.next.open], ['green', 'green', 'yellow', 2], 'everyone is here, the next shift is two short');
+  assert.deepEqual(buildAlerts(s, T + 2 * HOUR).map(a => [a.when, a.level, a.shiftId]), [['next', 'yellow', 2], ['next', 'yellow', 3]]);
+  assert.equal(postStatus(s.posts[0], s, T - HOUR).now, null);
   assert.equal(postStatus({ id: 9 }, s, T).level, 'none');
 });
 test('alerts appear, rank by severity and clear themselves', () => {
@@ -45,8 +53,8 @@ test('alerts appear, rank by severity and clear themselves', () => {
   assert.deepEqual(buildAlerts(s, T + 20 * MIN), []);
   s.people[0].status = 'pending'; s.assignments = [];
   const a = buildAlerts(s, T - HOUR);
-  assert.equal(a[0].level, 'red');
-  assert.equal(a.at(-1).type, 'pending');
+  assert.deepEqual([a[0].when, a[0].level], ['next', 'yellow']);
+  assert.deepEqual([a.at(-1).when, a.at(-1).type], ['desk', 'pending']);
 });
 test('someone called in mid-shift is expected, not late', () => {
   const s = make(four(i => (i < 4 ? { checkedInAt: T } : { created: T + HOUR })));
@@ -55,9 +63,24 @@ test('someone called in mid-shift is expected, not late', () => {
   assert.equal(level(s.assignments, T + HOUR + 5 * MIN), 'yellow', 'the post still shows they are not here yet');
   assert.equal(late(T + HOUR + 15 * MIN)[0].minutes, 15);
 });
-test('forgotten check-outs are flagged after the shift', () => {
-  const s = make([asg(1, 1, 1, { checkedInAt: T })]);
-  assert.ok(buildAlerts(s, T + 4 * HOUR + 30 * MIN).some(a => a.type === 'forgotten'));
+test('a shift that ended raises nothing, and whoever never checked in has missed it', () => {
+  const s = make([asg(1, 1, 1, { checkedInAt: T }), asg(2, 1, 2)]), [gate] = s.shifts, end = gate.end;
+  assert.ok(!buildAlerts(s, end).some(a => a.shiftId === 1));
+  assert.deepEqual(s.assignments.map(a => isMissed(a, gate, end)), [false, true]);
+  assert.equal(isMissed(s.assignments[1], gate, end - MIN), false, 'until then they are late');
+});
+test('a scanned pass says what to do', () => {
+  const s = make([asg(1, 1, 1), asg(2, 1, 2, { noShow: true }), asg(3, 2, 5), asg(4, 1, 3, { checkedInAt: T, checkedOutAt: T + HOUR })]);
+  const ask = (id, now) => deskCheck(s, s.people[id - 1], now).kind;
+  assert.deepEqual([ask(1, T - 2 * HOUR), ask(1, T - 30 * MIN), ask(1, T + HOUR)], ['early', 'in', 'in']);
+  assert.equal(ask(2, T + HOUR), 'back', 'marked as missing, came after all');
+  assert.equal(ask(3, T + 2 * HOUR), 'back', 'left early, returned');
+  s.shifts[0].needed = 1;
+  assert.equal(ask(2, T + HOUR), 'replaced', 'the spot is taken');
+  assert.equal(ask(4, T), 'none');
+  s.assignments[0].checkedInAt = T;
+  assert.equal(ask(1, T + HOUR), 'here');
+  assert.equal(deskCheck(s, person(9, { status: 'pending' }), T).kind, 'refused');
 });
 test('assignment conflicts', () => {
   const s = make([asg(1, 1, 1)]), now = T - HOUR, [gate, bar] = s.shifts;

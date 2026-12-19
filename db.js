@@ -92,6 +92,7 @@ export const COLUMNS = [
   ['events', 'fill_mode', "TEXT NOT NULL DEFAULT 'off'"],        // automatic filling: off, suggest, auto (see shared/planner.js)
   ['assignments', 'placed_by', "TEXT NOT NULL DEFAULT ''"],       // 'auto' or 'suggested' when the planner put them there
   ['assignments', 'ack', 'INTEGER NOT NULL DEFAULT 1'],           // 0 until a volunteer placed by the planner says they will come
+  ['assignments', 'auto_out', 'INTEGER NOT NULL DEFAULT 0'],      // 1 when the app checked them out at the end of the shift
   ['assignments', 'moved_from', 'INTEGER'],                       // the shift a swap moved them from
 ];
 
@@ -149,7 +150,7 @@ export function openDb(file) {
     const assignments = db.all(`SELECT a.id, a.shift_id AS shiftId, a.person_id AS personId,
       a.checked_in_at AS checkedInAt, a.checked_out_at AS checkedOutAt, a.no_show AS noShow, a.created, a.wants_cover AS wantsCover, a.rating,
       a.urgent_at AS urgentAt, a.urgent_reason AS urgentReason, a.urgent_by AS urgentBy,
-      a.placed_by AS placedBy, a.ack, a.moved_from AS movedFrom
+      a.placed_by AS placedBy, a.ack, a.moved_from AS movedFrom, a.auto_out AS autoOut
       FROM assignments a JOIN people p ON p.id = a.person_id WHERE p.event_id = ? ORDER BY a.id`, eventId);
     const busy = db.all(`SELECT me.id AS personId, s.start, s.end, po.name || ' (' || e.name || ')' AS label
       FROM people me JOIN people other ON other.email = me.email AND other.event_id <> me.event_id

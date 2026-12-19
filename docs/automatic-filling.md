@@ -80,7 +80,7 @@ An event has tens of shifts and up to a few hundred volunteers. That is small en
 
 ## When it runs
 
-- After every change that can open a gap: a cancellation, "Something came up", a no-show, a removal, more people needed.
+- After every change that can open a gap: a cancellation, "Something came up", a removal, more people needed.
 - Once a minute while the server runs, because gaps also become urgent just by time passing.
 - When an organizer has the dashboard open, which also covers hosting where no server keeps running between requests (Vercel).
 

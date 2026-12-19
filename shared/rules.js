@@ -6,12 +6,22 @@ import { verified } from './rewards.js';
 export const MIN = 60_000;
 export const HOUR = 60 * MIN;
 export const GRACE = 10 * MIN;        // how late someone may be before we flag it
-export const SOON = 2 * HOUR;         // any gap this close to the start is critical
+export const SOON = 2 * HOUR;         // a gap this close to the start is urgent: volunteers are asked to step in
 export const EARLY = HOUR;            // how early check-in opens
-export const FORGOTTEN = 30 * MIN;    // still checked in this long after the end
+export const ON_TO_NEXT = 15 * MIN;   // the next shift of someone on site starts this soon: no second scan needed
 
 const RANK = { red: 3, yellow: 2, green: 1, none: 0 };
-export const LABEL = { red: 'Critical', yellow: 'At risk', green: 'On track', none: 'Nothing scheduled' };
+/**
+ * Two separate questions, never mixed. A shift under way: is everyone here? A shift ahead: will it be covered?
+ * A shift that is short is never an alarm: it waits for its people, then fills up with every check-in.
+ * Red is kept for someone asking for help: an urgent alert or a reported problem that needs help now.
+ */
+export const LABEL = {
+  live: { yellow: 'Filling up', green: 'Running' },
+  upcoming: { yellow: 'Needs people', green: 'Ready' },
+  ended: { none: 'Ended' },
+};
+export const labelOf = st => (st?.phase === 'live' && st.level === 'yellow' && !st.present ? 'Waiting' : '') || LABEL[st?.phase]?.[st.level] || 'Nothing scheduled';
 
 export const overlaps = (a, b) => a.start < b.end && b.start < a.end;
 
@@ -39,9 +49,10 @@ export const kindOfIncident = key => INCIDENT_KINDS.find(k => k[0] === key) || I
 
 /** Someone raised an urgent alert for this assignment, so its spot is open again. */
 export const isUrgent = a => !!a.urgentAt;
-/** Shifts that need someone because of an urgent alert: not ended and still short. */
+/** Shifts volunteers are asked to step in for: short, and under way, about to start or opened by an urgent alert. */
 export function urgentShifts(state, now) {
-  return state.shifts.filter(s => phase(s, now) !== 'ended' && state.assignments.some(a => a.shiftId === s.id && isUrgent(a)) && shiftStatus(s, state.assignments, now).open > 0);
+  return state.shifts.filter(s => phase(s, now) !== 'ended' && shiftStatus(s, state.assignments, now).open > 0
+    && (s.start - now <= SOON || state.assignments.some(a => a.shiftId === s.id && isUrgent(a))));
 }
 
 /** When this person should have arrived. Someone called in mid-shift is not late from the start. */
@@ -50,6 +61,9 @@ export const dueAt = (a, shift) => Math.max(shift.start, a.created || 0);
 export function isLate(a, shift, now) {
   return !a.checkedInAt && !a.noShow && phase(shift, now) === 'live' && now >= dueAt(a, shift) + GRACE;
 }
+
+/** Did not come: an organizer said so, or the shift ended without a check-in. */
+export const isMissed = (a, shift, now) => a.noShow || (!a.checkedInAt && phase(shift, now) === 'ended');
 
 const spots = n => `${n} open ${n === 1 ? 'spot' : 'spots'}`;
 
@@ -68,37 +82,25 @@ export function shiftStatus(shift, assignments, now) {
     if (missing <= 0) return { ...out, level: 'green', reason: 'Everyone is here' };
     return {
       ...out,
-      level: present * 2 < shift.needed ? 'red' : 'yellow',
-      reason: `${present} of ${shift.needed} here now`,
+      level: 'yellow',
+      reason: present ? `${present} of ${shift.needed} here now` : 'Waiting for the first person',
     };
   }
-  if (!open) return { ...out, level: 'green', reason: ph === 'live' ? 'Starting, fully staffed' : 'Fully staffed' };
-  const urgent = shift.start - now <= SOON;
-  return {
-    ...out,
-    level: urgent || filled * 2 < shift.needed ? 'red' : 'yellow',
-    reason: spots(open) + (ph === 'live' ? ', starting now' : urgent ? ', starts soon' : ''),
-  };
+  if (!open) return { ...out, level: 'green', reason: ph === 'live' ? 'Just started, people are arriving' : 'Everyone is assigned' };
+  if (ph === 'live') return { ...out, level: 'yellow', reason: `${spots(open)}, just started` };
+  return { ...out, level: 'yellow', reason: spots(open) };
 }
 
-/** A post is as healthy as its worst live or upcoming shift. */
+/** A post right now (`now`, the worst shift under way) and what comes after it (`next`), each with its own status. */
 export function postStatus(post, state, now) {
   const shifts = state.shifts.filter(s => s.postId === post.id).sort((a, b) => a.start - b.start);
   const rows = shifts.map(shift => ({ shift, ...shiftStatus(shift, state.assignments, now) }));
   const active = rows.filter(r => r.phase !== 'ended');
-  if (!active.length) {
-    return { level: 'none', reason: shifts.length ? 'All shifts have ended' : 'No shifts yet', rows, focus: null, open: 0 };
-  }
-  // On ties the earliest shift wins, because it needs attention first.
-  const worst = active.reduce((w, r) => (RANK[r.level] > RANK[w.level] ? r : w));
-  const live = active.filter(r => r.phase === 'live');
-  const focus = live.length ? live.reduce((w, r) => (RANK[r.level] > RANK[w.level] ? r : w)) : active[0];
-  return {
-    level: worst.level,
-    reason: worst.level === 'green' ? 'Fully staffed' : worst.reason,
-    worst, rows, focus,
-    open: active.reduce((n, r) => n + r.open, 0),
-  };
+  const worst = list => list.reduce((w, r) => (w && RANK[w.level] >= RANK[r.level] ? w : r), null);
+  const live = worst(active.filter(r => r.phase === 'live')), ahead = active.filter(r => r.phase === 'upcoming');
+  const next = worst(ahead.filter(r => r.shift.start === ahead[0].shift.start));
+  return { rows, now: live, next, focus: live || next, level: (live || next)?.level || 'none', open: active.reduce((n, r) => n + r.open, 0),
+    reason: (live || next)?.reason || (shifts.length ? 'All shifts have ended' : 'No shifts yet') };
 }
 
 export const byUrgency = (a, b) => RANK[b.level] - RANK[a.level];
@@ -106,52 +108,52 @@ export const byUrgency = (a, b) => RANK[b.level] - RANK[a.level];
 /** Finished shifts that still need stars from an organizer, oldest first. */
 export const toRate = state => state.assignments.filter(a => !a.rating && a.checkedOutAt && verified(a, state.shifts.find(s => s.id === a.shiftId))).sort((a, b) => a.checkedOutAt - b.checkedOutAt);
 
-/** Alerts are derived, never stored, so each one clears itself once the problem is fixed. */
+/**
+ * Alerts are derived, never stored, so each one clears itself once the problem is fixed.
+ * `when` says where it belongs: 'now' is a problem in the current operation, 'next' a warning about a shift
+ * that has not started, 'desk' is paperwork that can wait.
+ */
 export function buildAlerts(state, now) {
   const out = [];
   const person = new Map(state.people.map(p => [p.id, p]));
   const post = new Map(state.posts.map(p => [p.id, p]));
   for (const shift of state.shifts) {
     const st = shiftStatus(shift, state.assignments, now);
-    const base = { shiftId: shift.id, postId: shift.postId, postName: post.get(shift.postId)?.name, at: shift.start };
+    if (st.phase === 'ended') continue;
+    const base = { when: st.phase === 'live' ? 'now' : 'next', shiftId: shift.id, postId: shift.postId, postName: post.get(shift.postId)?.name, at: shift.start };
     // An urgent alert stands in for the gap it opened, until the spot is filled again or the shift ends.
-    const urgent = st.open && st.phase !== 'ended' ? state.assignments.filter(x => x.shiftId === shift.id && isUrgent(x)) : [];
-    if (st.open && !urgent.length) out.push({ ...base, key: `gap-${shift.id}`, type: 'gap', level: st.level === 'green' ? 'yellow' : st.level, open: st.open, phase: st.phase });
+    const urgent = st.open ? state.assignments.filter(x => x.shiftId === shift.id && isUrgent(x)) : [];
+    if (st.open && !urgent.length) out.push({ ...base, key: `gap-${shift.id}`, type: 'gap', level: 'yellow', open: st.open, phase: st.phase });
     for (const a of state.assignments.filter(x => x.shiftId === shift.id)) {
       const p = person.get(a.personId);
       if (urgent.includes(a)) {
-        out.push({ ...base, key: `urgent-${a.id}`, type: 'urgent', level: 'red', assignmentId: a.id, person: p, reason: a.urgentReason, by: a.urgentBy, raisedAt: a.urgentAt, left: !!a.checkedInAt, open: st.open, phase: st.phase });
+        out.push({ ...base, key: `urgent-${a.id}`, type: 'urgent', level: st.phase === 'live' ? 'red' : 'yellow', assignmentId: a.id, person: p, reason: a.urgentReason, by: a.urgentBy, raisedAt: a.urgentAt, left: !!a.checkedInAt, open: st.open, phase: st.phase });
       }
       if (isLate(a, shift, now)) {
-        out.push({ ...base, key: `late-${a.id}`, type: 'late', level: st.level === 'red' ? 'red' : 'yellow', assignmentId: a.id, person: p, minutes: Math.floor((now - dueAt(a, shift)) / MIN) });
+        out.push({ ...base, key: `late-${a.id}`, type: 'late', level: 'yellow', assignmentId: a.id, person: p, minutes: Math.floor((now - dueAt(a, shift)) / MIN) });
       }
       if (a.wantsCover && !a.checkedInAt && !a.noShow && st.phase === 'upcoming') {
         out.push({ ...base, key: `cover-${a.id}`, type: 'cover', level: 'yellow', assignmentId: a.id, person: p });
-      }
-      if (isPresent(a) && now >= shift.end + FORGOTTEN) {
-        out.push({ ...base, key: `out-${a.id}`, type: 'forgotten', level: 'none', assignmentId: a.id, person: p });
       }
     }
   }
   // Reported problems stay until an organizer marks them solved. "Needs help now" is red.
   for (const i of state.incidents || []) {
     if (i.status === 'solved') continue;
-    out.push({ key: `incident-${i.id}`, type: 'incident', level: i.urgent ? 'red' : 'yellow', incident: i, postId: i.postId, postName: state.posts.find(p => p.id === i.postId)?.name, at: i.at });
+    out.push({ when: 'now', key: `incident-${i.id}`, type: 'incident', level: i.urgent ? 'red' : 'yellow', incident: i, postId: i.postId, postName: state.posts.find(p => p.id === i.postId)?.name, at: i.at });
   }
   if (now < state.event.end) {
     for (const p of state.posts) {
       if (!state.shifts.some(s => s.postId === p.id)) {
-        out.push({ key: `empty-${p.id}`, type: 'empty', level: 'yellow', postId: p.id, postName: p.name, at: state.event.start });
+        out.push({ when: 'desk', key: `empty-${p.id}`, type: 'empty', level: 'none', postId: p.id, postName: p.name, at: state.event.start });
       }
     }
     const pending = state.people.filter(p => p.status === 'pending').length;
-    if (pending) out.push({ key: 'pending', type: 'pending', level: 'none', count: pending, at: Infinity });
+    if (pending) out.push({ when: 'desk', key: 'pending', type: 'pending', level: 'none', count: pending, at: Infinity });
   }
-  const unrated = toRate(state).length;
-  if (unrated) out.push({ key: 'rate', type: 'rate', level: 'none', count: unrated, at: Infinity });
-  // What needs someone right now comes first: a person who just dropped out, or a problem marked "needs help now".
-  const now_ = a => a.type === 'urgent' || (a.type === 'incident' && a.level === 'red');
-  return out.sort((a, b) => now_(b) - now_(a) || byUrgency(a, b) || a.at - b.at);
+  // The current operation first. In each group, a person who just dropped out or a problem marked "needs help now" leads.
+  const ORDER = { now: 0, next: 1, desk: 2 }, first = a => a.type === 'urgent' || (a.type === 'incident' && a.level === 'red');
+  return out.sort((a, b) => ORDER[a.when] - ORDER[b.when] || first(b) - first(a) || byUrgency(a, b) || a.at - b.at);
 }
 
 /**
@@ -223,4 +225,21 @@ export function relevantAssignment(state, personId, now) {
   return mine.find(m => isPresent(m.a))
     || mine.find(m => !m.a.checkedInAt && now >= m.shift.start - EARLY && now < m.shift.end)
     || null;
+}
+
+/**
+ * What a scanned pass means right now, so the scan can do the rest by itself.
+ * in: check them in. back: they were taken off this shift but came after all, and the spot is still free.
+ * here: already checked in. replaced: the spot was given away. early: `shift` has not opened yet. refused, none.
+ */
+export function deskCheck(state, person, now) {
+  if (person.status !== 'approved') return { kind: 'refused' };
+  const m = relevantAssignment(state, person.id, now);
+  if (m) return { kind: isPresent(m.a) ? 'here' : 'in', ...m };
+  const mine = state.assignments.filter(a => a.personId === person.id).map(a => ({ a, shift: state.shifts.find(s => s.id === a.shiftId) }))
+    .filter(x => now < x.shift.end).sort((x, y) => x.shift.start - y.shift.start);
+  const off = mine.find(x => (x.a.noShow || x.a.checkedOutAt) && now >= x.shift.start - EARLY);
+  if (off) return { kind: shiftStatus(off.shift, state.assignments, now).open && !findClash(state, person, off.shift, now) ? 'back' : 'replaced', ...off };
+  const next = mine.find(x => !x.a.noShow && !x.a.checkedInAt);
+  return next ? { kind: 'early', ...next } : { kind: 'none' };
 }

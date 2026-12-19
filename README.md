@@ -51,15 +51,29 @@ Open pages ask for changes every 5 seconds there instead of getting them at once
 
 The server enforces this: volunteers never get an organizer session, and every volunteer request is limited to the person who owns the personal link. Whoever asked for a replacement stays responsible until someone takes over. Organizers can switch off "Volunteers can choose their own shifts" per event (Edit event), and write the information volunteers see there. If a personal link leaks or a password is forgotten, use New link on the volunteer.
 
+## Attendance runs by itself
+
+| When | What happens |
+| --- | --- |
+| A volunteer arrives | An organizer scans their code (Check-in, or the phone's own camera). That one scan finds the shift and checks them in. Check-in opens one hour before a shift. |
+| They do not arrive | Ten minutes after the start they are marked late on the dashboard, with a Replace button and their phone number. |
+| They leave early | Schedule, open the shift, Remove. The spot opens again. If they come back, one scan puts them back. |
+| The shift ends | Everyone still there is checked out at the scheduled end and their hours are recorded. If their next shift starts within 15 minutes, they are checked in there without a second scan. Whoever never checked in is shown as "Did not check in". |
+| It runs longer | Schedule, open the shift, Runs longer. Check-out moves along, also for up to an hour after the end. |
+
+A phone without battery: Schedule, open the shift, the three dots next to the name, Check in without a code.
+
+The dashboard answers two separate questions. **Current shift** lists what needs attention now, and the post cards show who is here. **Next shift** shows what is planned and where people are missing. A shift that is short is never an alarm: it says Waiting, then Filling up from the first check-in, then Running. Red is kept for people asking for help: an urgent alert during a shift, or a reported problem marked "Needs help now".
+
 ## Stars, places, badges and XP
 
 A quiet second layer for volunteers; it never affects planning. Rules live in `shared/rewards.js`.
 
-- **What counts:** a shift where an organizer checked the person in and out and they stayed at least half of it. Accepting a shift, or repeated check-ins, earn nothing.
+- **What counts:** a shift where the person's code was scanned and they stayed at least half of it. Check-out is automatic. Accepting a shift, or repeated scans, earn nothing.
 - **XP:** 50 per shift (up to 2 a day), 100 per completed event, 50 more for the first event, 30 once per event for the team challenge (everyone needed on a shift of two or more came). Five levels, at 0, 150, 500, 1200 and 2500 XP.
 - **No double or lost XP:** only verified shifts are stored; XP, badges and places are calculated from them. Correcting attendance corrects the XP. Deleting a shift or event later takes nothing away.
-- **Corrections:** open an ended shift and use Was here, No-show or Undo.
-- **Stars:** after a finished shift an organizer gives 1 to 5 stars (Dashboard > Rate, or in the shift). Volunteers see averages, not who rated.
+- **Corrections:** open an ended shift and use Was here, or Was not here under the three dots.
+- **Stars:** after a finished shift an organizer gives 1 to 5 stars (Volunteers > Rate finished shifts, or in the shift). Volunteers see averages, not who rated.
 - **Places:** points are the hours of each shift times its stars; a shift without stars counts as 3, and a third shift on one day adds no points. Per event and over all events.
 - **Team page:** lists every approved volunteer by first name and initial. Who turns off Show my place appears by name only.
 
@@ -67,10 +81,10 @@ Badges count across events by email address. To add one, add a line to `BADGES`.
 
 ## When something comes up
 
-Anyone can raise an urgent alert when a volunteer suddenly cannot come or has to leave: the volunteer with "Something came up" on their shift, or an organizer they phoned, with the same button next to their name in the shift.
+A volunteer who suddenly cannot come or has to leave presses "Something came up" on their shift. If they phone instead, an organizer opens the shift on the Schedule and presses Remove: no reason needed, and the spot opens at once.
 
 - Their spot opens at once. Someone already at work is checked out. Nothing counts against them.
-- Organizers see a red alert first on the dashboard, with the reason and a Find people button, and a pop-up on whatever page they have open.
+- Organizers see the alert first on the dashboard, with the reason and a Find people button, and a pop-up on whatever page they have open. It is red when the shift is under way, and a warning when it is still ahead.
 - Approved volunteers who are free see "needs someone now" with an I can go button on Account and Calendar, and the shift is marked Urgent in the calendar. They never see the reason.
 - The alert clears by itself once the spot is filled or the shift ends. Undo next to the person takes back an alert raised by mistake.
 - Within 2 hours of the start, or once the shift has begun, a quiet "I can't come" is no longer possible: the volunteer has to raise the alert, so a gap never goes unnoticed.
@@ -87,9 +101,9 @@ Someone more than 30 minutes late to a shift under way counts as a spot to fill 
 
 ## Reporting a problem
 
-Volunteers press Report a problem on their Account page, organizers the same button above the Action center. They choose a kind (injury or first aid, safety risk, supplies running out, something broken, lost person or item, something else), the post, a short description, and whether it needs help now.
+Volunteers press Report a problem on their Account page, organizers the same button next to Current shift. They choose a kind (injury or first aid, safety risk, supplies running out, something broken, lost person or item, something else), the post, a short description, and whether it needs help now.
 
-- It appears in the Action center at once, with a pop-up for the organizers on any page. "Needs help now" is red and comes first, next to urgent staffing alerts.
+- It appears under Current shift on the dashboard at once, with a pop-up for the organizers on any page. "Needs help now" is red and comes first, next to urgent staffing alerts.
 - An organizer presses I'm on it, then Solved with a note of what was done. The reporter follows each step under Problems you reported, including the note.
 - Solved problems leave the dashboard and stay in History under Problems. Volunteers only ever see their own reports.
 

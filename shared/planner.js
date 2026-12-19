@@ -18,7 +18,7 @@
 //
 // When a spot has no candidate at all, a swap may still fill it: someone already planned elsewhere moves
 // over, and either a free volunteer takes their old place or that place, far less urgent, is left to fill later.
-import { HOUR, MIN, SOON, phase, covers, overlaps, shiftStatus, checkAssign, isLate, dueAt } from './rules.js';
+import { HOUR, MIN, SOON, phase, covers, overlaps, shiftStatus, checkAssign, isLate, isMissed, dueAt } from './rules.js';
 
 
 export const FILL_MODES = { off: 'Off', suggest: 'Suggest changes for me to approve', auto: 'Fill urgent gaps by itself, suggest the rest' };
@@ -59,7 +59,7 @@ export function allowed(state, person, shift, now, ignoreId = null) {
   if (blocks.length || warnings.length) return false;
   if ((state.fillRejections || []).includes(pairKey(person.id, shift.id))) return false;
   // Someone who dropped out or did not come today is not asked again the same day.
-  return !state.assignments.some(a => a.personId === person.id && (a.urgentAt || a.noShow) && Math.abs(byId(state.shifts, a.shiftId).start - shift.start) < 18 * HOUR);
+  return !state.assignments.some(a => a.personId === person.id && (a.urgentAt || isMissed(a, byId(state.shifts, a.shiftId), now)) && Math.abs(byId(state.shifts, a.shiftId).start - shift.start) < 18 * HOUR);
 }
 
 /** Their shifts that still count, as [start, end] pairs, optionally without one assignment and with one extra shift. */
@@ -94,7 +94,7 @@ export function fit(state, person, shift, now, ignoreId = null) {
   const day = new Date(shift.start).toDateString(), sameDay = all.filter(s => new Date(s.start).toDateString() === day).reduce((n, s) => n + s.end - s.start, 0);
   if (sameDay > DAY) plus(-W.longDay, `Would work ${Math.round(sameDay / HOUR)} h that day`);
   // Reliability in this event so far.
-  const missed = mine.filter(a => a.noShow).length;
+  const missed = mine.filter(a => !a.urgentAt && isMissed(a, byId(state.shifts, a.shiftId), now)).length;
   if (missed) plus(-W.noShow * missed, `Missed ${missed} ${missed === 1 ? 'shift' : 'shifts'}`);
   const stars = mine.filter(a => a.rating).map(a => a.rating);
   if (stars.length) { const avg = stars.reduce((a, b) => a + b, 0) / stars.length; plus(W.star * (avg - 3), avg >= 4 ? `Rated ${avg.toFixed(1)} stars` : null); }

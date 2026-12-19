@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { extname, join, sep } from 'node:path';
 import { openDb } from './db.js';
 import { FILL_MODES, plan, allOptions, pairKey } from './shared/planner.js';
-import { HOUR, EARLY, MIN, SOON, URGENT_REASONS, INCIDENT_KINDS, kindOfIncident, checkAssign, candidates, findClash, phase, covers, isPresent, dueAt, urgentShifts } from './shared/rules.js';
+import { HOUR, EARLY, MIN, SOON, ON_TO_NEXT, URGENT_REASONS, INCIDENT_KINDS, kindOfIncident, checkAssign, candidates, findClash, phase, covers, isPresent, dueAt, urgentShifts, deskCheck } from './shared/rules.js';
 import { progress, ranking, verified, SHOWCASE, STARS } from './shared/rewards.js';
 import { plain } from './shared/csv.js';
 
@@ -164,6 +164,52 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     db.log(st.event.id, reporter, 'incident', `reported ${body.urgent === true ? 'an urgent problem' : 'a problem'}${where}: ${kindOfIncident(kind)[1]}. ${text}`, postId);
     return { id, changed: st.event.id };
   }
+  // ---- attendance ----
+  const setAttendance = (id, i, o, n, auto = 0) => { db.run('UPDATE assignments SET checked_in_at = ?, checked_out_at = ?, no_show = ?, auto_out = ? WHERE id = ?', i, o, n, auto, id); db.record(id); };
+  const DUE = `SELECT a.id, a.person_id AS personId, a.checked_in_at AS inAt, s.id AS shiftId, s.start, s.end, p.id AS postId, p.name AS post, p.event_id AS eventId, w.name
+    FROM assignments a JOIN shifts s ON s.id = a.shift_id JOIN posts p ON p.id = s.post_id JOIN people w ON w.id = a.person_id
+    WHERE a.checked_in_at IS NOT NULL AND a.checked_out_at IS NULL AND a.no_show = 0 AND s.end <= ? ORDER BY s.end, s.id, a.id`;
+  /**
+   * Checks everyone out whose shift has ended, at the scheduled end, however late this runs. Someone whose next shift
+   * follows straight on is checked in there, so nobody has to scan twice. Returns the events that changed.
+   */
+  function closeShifts() {
+    const now = Date.now(), events = new Set();
+    for (let due; (due = db.all(DUE, now)).length;) {
+      for (const shift of new Map(due.map(d => [d.shiftId, d])).values()) {
+        const crew = due.filter(d => d.shiftId === shift.shiftId);
+        for (const d of crew) setAttendance(d.id, d.inAt, Math.max(d.end, d.inAt), 0, 1);
+        db.log(shift.eventId, 'Automatic', 'attendance', `checked out ${crew.map(d => d.name).join(', ')} at the end of ${shift.post}, ${span(shift)}`, shift.postId);
+        for (const d of crew) {
+          const on = db.get(`SELECT a.id, s.start, s.end, p.id AS postId, p.name AS post FROM assignments a JOIN shifts s ON s.id = a.shift_id JOIN posts p ON p.id = s.post_id
+            WHERE a.person_id = ? AND a.checked_in_at IS NULL AND a.no_show = 0 AND s.start >= ? AND s.start <= ? AND a.created <= ? ORDER BY s.start`, d.personId, d.end, d.end + ON_TO_NEXT, d.end);
+          if (!on) continue;
+          setAttendance(on.id, d.end, null, 0);
+          db.log(shift.eventId, 'Automatic', 'attendance', `checked in ${d.name} at ${on.post}, ${span(on)}, straight from ${shift.post}`, on.postId);
+        }
+        events.add(shift.eventId);
+      }
+    }
+    return [...events];
+  }
+  /** Runs before every request and once a minute, so the records are right whether or not the server was awake when a shift ended. */
+  async function closeEnded() {
+    try {
+      if (!db.get(`${DUE} LIMIT 1`, Date.now())) return;
+      for (const id of await save(closeShifts)) changed(id);
+    } catch (e) { console.error('automatic check-out', e); }
+  }
+  const checkIn = (c, { st, a, shift, post, person }, how = '') => {
+    const now = Date.now();
+    need(now >= shift.start - EARLY, 'Check-in opens one hour before the shift', 409);
+    need(now < shift.end, 'This shift has ended', 409);
+    // Taken off this shift, but here after all: the old record, and any alert about it, no longer holds.
+    if (a.noShow || a.checkedOutAt) { const x = findClash(st, person, shift, now); need(!x, `${person.name} is now at ${x} at that time`, 409); }
+    if (a.urgentAt) db.run("UPDATE assignments SET urgent_at = NULL, urgent_reason = '', urgent_by = '' WHERE id = ?", a.id);
+    setAttendance(a.id, a.checkedInAt || now, null, 0);
+    db.log(st.event.id, c.user.name, 'attendance', `checked in ${person.name} at ${post.name}, ${span(shift)}${how}`, post.id);
+  };
+
   // ---- automatic filling (shared/planner.js) ----
   /** Carries out one planned change. Everyone placed by it is asked to confirm in their own app. */
   function applyOption(st, option, by, how) {
@@ -315,14 +361,30 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     }
     return { changed: st.event.id, created: made.length };
   });
+  /** New times for a shift. Automatic check-outs follow the new end: people are back at work, or checked out at the right time. */
+  function setShift(st, shift, r, needed) {
+    const now = Date.now(), next = { ...shift, ...r }, mine = st.assignments.filter(a => a.shiftId === shift.id), auto = mine.filter(a => a.autoOut);
+    const clash = mine.filter(a => a.autoOut || covers(a, next, now)).map(a => pick(st.people, a.personId)).filter(p => findClash(st, p, next, now));
+    need(!clash.length, `These times would double-book ${clash.map(p => p.name).join(', ')}`, 409);
+    db.run('UPDATE shifts SET start = ?, end = ?, needed = ? WHERE id = ?', r.start, r.end, needed, shift.id);
+    for (const a of auto) setAttendance(a.id, a.checkedInAt, null, 0);
+    closeShifts();
+  }
+  // The shift runs longer than planned. Everyone who is there stays on, and automatic check-out moves along.
+  route('POST', '/api/shifts/:id/extend', c => {
+    const { st, shift, post } = ofShift(c.p.id), now = Date.now(), min = c.body.minutes;
+    need(Number.isInteger(min) && min >= 5 && min <= 240, 'Choose how much longer, up to 4 hours');
+    need(now >= shift.start && now < shift.end + HOUR, 'Only a shift under way, or one that has just ended, can be extended', 409);
+    const r = { start: shift.start, end: shift.end + min * MIN };
+    setShift(st, shift, r, shift.needed);
+    if (r.end > st.event.end) db.run('UPDATE events SET end = ? WHERE id = ?', r.end, st.event.id);
+    db.log(st.event.id, c.user.name, 'shift', `extended the ${post.name} shift ${span(shift)} by ${min} minutes`, post.id);
+    return { changed: st.event.id };
+  });
   route('PATCH', '/api/shifts/:id', c => {
     const { st, shift, post } = ofShift(c.p.id), r = range(c.body), needed = count(c.body.needed);
     insideEvent(st, r);
-    const now = Date.now(), next = { ...shift, ...r };
-    const clash = st.assignments.filter(a => a.shiftId === shift.id && covers(a, next, now))
-      .map(a => pick(st.people, a.personId)).filter(p => findClash(st, p, next, now));
-    need(!clash.length, `These times would double-book ${clash.map(p => p.name).join(', ')}`, 409);
-    db.run('UPDATE shifts SET start = ?, end = ?, needed = ? WHERE id = ?', r.start, r.end, needed, shift.id);
+    setShift(st, shift, r, needed);
     db.log(st.event.id, c.user.name, 'shift', `changed the ${post.name} shift ${span(shift)} to ${span(r)}, ${needed} needed`, post.id);
     return { changed: st.event.id };
   });
@@ -481,24 +543,31 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     return { changed: st.event.id };
   });
 
-  // ---- attendance ----
+  // The one step at the desk: the code says who it is, the schedule says where they belong, and they are checked in.
+  route('POST', '/api/scan', c => {
+    const r = db.get('SELECT id, event_id AS e FROM people WHERE token = ?', String(c.body.token ?? ''));
+    need(r, 'This QR code is not a volunteer pass', 404);
+    const st = stateOf(r.e), person = pick(st.people, r.id), { kind, a, shift } = deskCheck(st, person, Date.now());
+    const out = { kind, eventId: r.e, personId: r.id, assignmentId: a?.id };
+    if (kind !== 'in' && kind !== 'back') return out;
+    checkIn(c, { st, a, shift, post: pick(st.posts, shift.postId), person }, ' by QR code');
+    return { ...out, changed: r.e };
+  });
   route('POST', '/api/assignments/:id/attendance', c => {
-    const { st, a, shift, post, person } = ofAssignment(c.p.id), now = Date.now();
-    const set = (i, o, n) => db.run('UPDATE assignments SET checked_in_at = ?, checked_out_at = ?, no_show = ? WHERE id = ?', i, o, n, a.id);
+    const { st, a, shift, post, person } = ofAssignment(c.p.id), now = Date.now(), over = now >= shift.end;
+    const set = (i, o, n) => setAttendance(a.id, i, o, n);
     const free = () => { const x = findClash(st, person, shift, now); need(!x, `${person.name} is now at ${x} at that time`, 409); };
     let text;
     switch (c.body.action) {
       case 'in':
         need(!a.checkedInAt, `${person.name} is already checked in`, 409);
-        need(now >= shift.start - EARLY, 'Check-in opens one hour before the shift', 409);
-        need(now < shift.end, 'This shift has ended', 409);
-        if (a.noShow) free();
-        set(now, null, 0); text = `checked in ${person.name} at`; break;
+        checkIn(c, { st, a, shift, post, person }, ', without a code');
+        return { changed: st.event.id };
       case 'out':
         need(a.checkedInAt && !a.checkedOutAt, `${person.name} is not checked in`, 409);
-        set(a.checkedInAt, now, 0); text = `checked out ${person.name} from`; break;
+        set(a.checkedInAt, now, 0); text = `removed ${person.name}, who left early, from`; break;
       case 'noshow':
-        need(!a.checkedInAt, `${person.name} has already checked in`, 409);
+        need(!a.checkedInAt || over, `${person.name} has already checked in`, 409); // afterwards it corrects a wrong scan
         need(now >= shift.start, 'The shift has not started yet', 409);
         set(null, null, 1); text = `marked ${person.name} as a no-show at`; break;
       case 'confirm': // the organizer corrects a record after the fact
@@ -508,6 +577,7 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
         set(Math.min(dueAt(a, shift), shift.end - MIN), shift.end, 0); text = `confirmed that ${person.name} worked at`; break;
       case 'undo':
         need(a.checkedInAt || a.noShow, 'There is nothing to undo', 409);
+        need(!a.autoOut, 'This shift has ended. If the record is wrong, correct it instead.', 409);
         if (a.urgentAt) db.run("UPDATE assignments SET urgent_at = NULL, urgent_reason = '', urgent_by = '' WHERE id = ?", a.id);
         if (a.noShow || a.checkedOutAt) free();
         if (a.checkedOutAt) { set(a.checkedInAt, null, 0); text = `undid the check-out of ${person.name} at`; }
@@ -515,7 +585,7 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
         break;
       default: need(false, 'Unknown attendance action');
     }
-    db.record(a.id);
+    if (over) closeShifts(); // an undone early leave after the end means they stayed until the end
     db.log(st.event.id, c.user.name, 'attendance', `${text} ${post.name}, ${span(shift)}`, post.id);
     return { changed: st.event.id };
   });
@@ -557,7 +627,6 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     }
     return { changed: st.event.id };
   });
-  route('POST', '/api/assignments/:id/urgent', c => raiseUrgent(ofAssignment(c.p.id), c.body, c.user.name));
   route('POST', '/api/assignments/:id/rating', c => {
     const { st, a, shift, post, person } = ofAssignment(c.p.id), n = c.body.stars;
     need(n === null || (Number.isInteger(n) && n >= 1 && n <= STARS), `Choose 1 to ${STARS} stars`);
@@ -566,11 +635,6 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
     db.record(a.id);
     db.log(st.event.id, c.user.name, 'attendance', n ? `gave ${person.name} ${n} of ${STARS} stars for ${post.name}, ${span(shift)}` : `removed the stars of ${person.name} for ${post.name}, ${span(shift)}`, post.id);
     return { changed: st.event.id };
-  });
-  route('GET', '/api/lookup/:token', c => {
-    const r = db.get('SELECT id AS personId, event_id AS eventId FROM people WHERE token = ?', c.p.token);
-    need(r, 'This QR code is not a volunteer pass', 404);
-    return r;
   });
 
   // ---- recognition: calculated in shared/rewards.js from verified shifts ----
@@ -790,6 +854,7 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
       const url = new URL(req.url, 'http://x');
       if (!url.pathname.startsWith('/api/')) return await file(res, decodeURIComponent(url.pathname));
       if (db.shared) await db.sync();
+      await closeEnded();
       const sid = /(?:^|;\s*)sid=([\w-]+)/.exec(req.headers.cookie || '')?.[1] || '';
       const user = (sid && db.get('SELECT u.id, u.name, u.email FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = ? AND s.expires > ?', sha(sid), Date.now())) || null;
 
@@ -824,9 +889,10 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
       json(res, known ? e.code : 500, { error: known ? e.message : 'Something went wrong. Please try again.', ...(e.extra || {}) });
     }
   });
-  // Gaps also turn urgent just by time passing, so while the server runs it looks once a minute.
+  // Shifts end and gaps turn urgent just by time passing, so while the server runs it looks once a minute.
   server.tick = async () => {
     if (db.shared) await db.sync();
+    await closeEnded();
     for (const { id } of db.all("SELECT id FROM events WHERE fill_mode = 'auto' AND end > ?", Date.now())) await settle(id);
   };
   let ticker = null;
