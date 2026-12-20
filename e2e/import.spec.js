@@ -1,10 +1,13 @@
 // Importing a sign-up list: availability is read, the organizer gets the invitation list, and an imported
 // volunteer checks their details from their personal link without an account.
 import { test, expect } from '@playwright/test';
-import { makeEvent } from './helpers.js';
+import { makeEvent, api } from './helpers.js';
 
 test('import a list, read availability, download invitations, and the volunteer confirms', async ({ page, browser }) => {
   const ev = await makeEvent(page);
+  await ev.person('Zoe'); await ev.person('Bob');                        // approved, added by hand
+  const cleo = await ev.person('Cleo');
+  await api(page, 'POST', `/events/${ev.id}/review`, { status: 'declined', ids: [cleo.id] });
   await page.goto(`/e/${ev.id}/volunteers`);
   await page.getByText('Invite').click();
   await page.getByRole('button', { name: 'Import a list' }).click();
@@ -28,9 +31,10 @@ test('import a list, read availability, download invitations, and the volunteer 
   // In the list, the person whose times could not be read is marked, and has a filter of their own.
   await expect(page.getByRole('row', { name: /Dan Rusu/ }).getByText('Needs a look')).toBeVisible();
   await expect(page.getByRole('row', { name: /Ana Pop/ }).getByText('Times read')).toBeVisible();
-  await expect(page.getByRole('rowheader', { name: /Clear times/ })).toBeVisible();
-  await expect(page.locator('tbody tr').nth(1)).toContainText('Ana Pop');   // the good ones first
-  await expect(page.locator('tbody tr').last()).toContainText('Dan Rusu');  // needs a look at the bottom
+  // Everyone: grouped by whether they are approved, and inside a group the same badges stay together, best first.
+  await page.getByRole('button', { name: /All/ }).click();
+  const rows = (await page.locator('tbody tr').allInnerTexts()).map(t => t.split('\n')[0].trim());
+  expect(rows).toEqual(['To review 2', 'Ana Pop', 'Dan Rusu', 'Approved 2', 'Bob', 'Zoe', 'Declined 1', 'Cleo']);
   await page.getByRole('button', { name: /Needs a look/ }).click();
   await expect(page.getByRole('row', { name: /Ana Pop/ })).toBeHidden();
 

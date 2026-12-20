@@ -277,8 +277,9 @@ const needsLook = p => p.status !== 'declined' && (p.availStatus === 'needs_revi
 /** The short badge next to a name in the list: how sure their times are. */
 const SHORT = { needs_review: ['red', 'Needs a look'], assumed: ['yellow', 'Times guessed'], ok: ['green', 'Times read'], confirmed: ['green', 'Confirmed'] };
 /** The volunteer list is grouped by how good their times are, best first. */
-const GROUPS = [['confirmed', 'Confirmed by them'], ['clear', 'Clear times'], ['assumed', 'Times guessed'], ['needs_review', 'Needs a look']];
-const groupOf = p => (needsLook(p) ? 'needs_review' : p.availStatus === 'confirmed' ? 'confirmed' : p.availStatus === 'assumed' ? 'assumed' : 'clear');
+const GROUPS = [['pending', 'To review'], ['approved', 'Approved'], ['declined', 'Declined']];
+/** Inside a group, people with the same badge stay together, best first: confirmed, set by hand (no badge), read, guessed, needs a look. */
+const timesRank = p => (needsLook(p) ? 4 : p.availStatus === 'confirmed' ? 0 : p.availStatus === 'assumed' ? 3 : p.availStatus === 'ok' ? 2 : 1);
 const availBadge = p => { const b = needsLook(p) ? SHORT.needs_review : p.availText && SHORT[p.availStatus]; return b ? badge(...b) : ''; };
 function availability(p) {
   if (unclear(p)) return `“${p.availText}”`;
@@ -298,8 +299,8 @@ function volunteers() {
   const { people, event } = S.ev, c = s => people.filter(p => p.status === s).length;
   const q = S.vq.toLowerCase();
   const list = people.filter(p => (S.vf === 'all' || (S.vf === 'look' ? needsLook(p) : p.status === S.vf)) && `${p.name} ${p.email} ${p.phone}`.toLowerCase().includes(q))
-    .sort((a, b) => a.name.localeCompare(b.name));
-  const groups = GROUPS.map(([k, label]) => [k, label, list.filter(p => groupOf(p) === k)]).filter(([, , ps]) => ps.length);
+    .sort((a, b) => timesRank(a) - timesRank(b) || a.name.localeCompare(b.name));
+  const groups = GROUPS.map(([k, label]) => [k, label, list.filter(p => p.status === k)]).filter(([, , ps]) => ps.length);
   const rate = toRate(S.ev).length, pend = list.filter(p => p.status === 'pending'), b = (act, i, label) => html`<button data-act="${act}">${icon(i, 18)}${label}</button>`;
   return html`<div class="head page"><h1>Volunteers</h1><div class="row">${more('v-more', '', [event.applyOpen && b('copy-apply', 'copy', 'Copy application link'), b('import', 'upload', 'Import a list'), people.some(unconfirmed) && b('invite-list', 'download', 'Invitation links'), b('apply-open', event.applyOpen ? 'lock' : 'link', event.applyOpen ? 'Close applications' : 'Open applications')], { text: html`Invite${icon('chevron-down', 16)}` })}<button class="primary" data-act="new-person">${icon('user-plus', 18)}<span>Add<span class="wide-only"> a volunteer</span></span></button></div></div>
   <div class="tools"><div class="search">${icon('search', 18)}<input id="vq" type="search" aria-label="Search volunteers" placeholder="Search name, email or phone" value="${S.vq}" data-input="vq"></div>
