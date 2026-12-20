@@ -258,6 +258,9 @@ const unconfirmed = p => !!p.importBatch && !p.confirmedAt && p.status !== 'decl
 const needsLook = p => p.status !== 'declined' && (p.availStatus === 'needs_review' || unclear(p));
 /** The short badge next to a name in the list: how sure their times are. */
 const SHORT = { needs_review: ['red', 'Needs a look'], assumed: ['yellow', 'Times guessed'], ok: ['green', 'Times read'], confirmed: ['green', 'Confirmed'] };
+/** The volunteer list is grouped by how good their times are, best first. */
+const GROUPS = [['confirmed', 'Confirmed by them'], ['clear', 'Clear times'], ['assumed', 'Times guessed'], ['needs_review', 'Needs a look']];
+const groupOf = p => (needsLook(p) ? 'needs_review' : p.availStatus === 'confirmed' ? 'confirmed' : p.availStatus === 'assumed' ? 'assumed' : 'clear');
 const availBadge = p => { const b = needsLook(p) ? SHORT.needs_review : p.availText && SHORT[p.availStatus]; return b ? badge(...b) : ''; };
 function availability(p) {
   if (unclear(p)) return `“${p.availText}”`;
@@ -277,18 +280,19 @@ function volunteers() {
   const { people, event } = S.ev, c = s => people.filter(p => p.status === s).length;
   const q = S.vq.toLowerCase();
   const list = people.filter(p => (S.vf === 'all' || (S.vf === 'look' ? needsLook(p) : p.status === S.vf)) && `${p.name} ${p.email} ${p.phone}`.toLowerCase().includes(q))
-    .sort((a, b) => (b.status === 'pending') - (a.status === 'pending') || needsLook(b) - needsLook(a) || a.name.localeCompare(b.name));
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const groups = GROUPS.map(([k, label]) => [k, label, list.filter(p => groupOf(p) === k)]).filter(([, , ps]) => ps.length);
   const rate = toRate(S.ev).length, pend = list.filter(p => p.status === 'pending'), b = (act, i, label) => html`<button data-act="${act}">${icon(i, 18)}${label}</button>`;
   return html`<div class="head page"><h1>Volunteers</h1><div class="row">${more('v-more', '', [event.applyOpen && b('copy-apply', 'copy', 'Copy application link'), b('import', 'upload', 'Import a list'), people.some(unconfirmed) && b('invite-list', 'download', 'Invitation links'), b('apply-open', event.applyOpen ? 'lock' : 'link', event.applyOpen ? 'Close applications' : 'Open applications')], { text: html`Invite${icon('chevron-down', 16)}` })}<button class="primary" data-act="new-person">${icon('user-plus', 18)}<span>Add<span class="wide-only"> a volunteer</span></span></button></div></div>
   <div class="tools"><div class="search">${icon('search', 18)}<input id="vq" type="search" aria-label="Search volunteers" placeholder="Search name, email or phone" value="${S.vq}" data-input="vq"></div>
     <div class="filters" role="group" aria-label="Show">${[['all', 'All', people.length], ['pending', 'To review', c('pending')], ['approved', 'Approved', c('approved')], ['declined', 'Declined', c('declined')], ['look', 'Needs a look', people.filter(needsLook).length], ['rate', 'To rate', rate]].filter(([k, , n]) => n || k === 'all' || k === S.vf).map(([k, l, n]) => html`<button class="f-${k}" data-act="vf" data-id="${k}" aria-pressed="${S.vf === k}"><b>${n}</b><span>${l}</span></button>`)}</div>
     ${S.vf === 'pending' && pend.length > 1 ? html`<button data-act="approve-all">${icon('check', 18)}Approve all ${pend.length}</button>` : ''}</div>
   ${event.applyOpen ? '' : html`<p class="hint closed">${icon('lock', 16)} Applications are closed.</p>`}
-  ${S.vf === 'rate' ? rateList(q) : list.length ? html`<div class="scroll"><table><thead><tr><th>Name</th><th>Prefers</th><th>Scheduled</th><th>Status</th></tr></thead><tbody>${list.map(p => {
+  ${S.vf === 'rate' ? rateList(q) : list.length ? html`<div class="scroll"><table><thead><tr><th>Name</th><th>Prefers</th><th>Scheduled</th><th>Status</th></tr></thead><tbody>${groups.map(([k, label, ps]) => html`${groups.length > 1 ? html`<tr class="group g-${k}"><th colspan="4" scope="rowgroup">${label} <span class="count">${ps.length}</span></th></tr>` : ''}${ps.map(p => {
     const h = assignedHours(S.ev, p.id), [lvl, label] = STATUS[p.status];
     return html`<tr><td><div class="cell">${avatar(p.name)}<div><div class="name-line"><button class="link" data-act="person" data-id="${p.id}">${p.name}</button>${availBadge(p)}</div><div class="hint">${unconfirmed(p) ? 'Not confirmed yet, ' : ''}${p.phone || p.email}</div></div></div></td><td data-l="Prefers">${prefName(p)}</td><td data-l="Scheduled" class="numc">${h ? `${+h.toFixed(1)} h` : '–'}</td>
       <td>${p.status === 'pending' ? html`<div class="row"><button class="sm primary" data-act="approve" data-id="${p.id}">Approve</button><button class="sm" data-act="decline" data-id="${p.id}">Decline</button></div>` : badge(lvl, label)}</td></tr>`;
-  })}</tbody></table></div>` : people.length ? html`<p class="calm">${thing('cup', 52)}Nobody matches.</p>` : html`<section class="empty">${thing('letter', 128)}<h1>No volunteers yet</h1><p>Share the application link, or import a list.</p><button class="primary big" data-act="copy-apply">${icon('copy', 20)}Copy application link</button></section>`}`;
+  })}`)}</tbody></table></div>` : people.length ? html`<p class="calm">${thing('cup', 52)}Nobody matches.</p>` : html`<section class="empty">${thing('letter', 128)}<h1>No volunteers yet</h1><p>Share the application link, or import a list.</p><button class="primary big" data-act="copy-apply">${icon('copy', 20)}Copy application link</button></section>`}`;
 }
 
 // ---- the check-in code: volunteers scan it themselves, so organizers only have to put it on display ----

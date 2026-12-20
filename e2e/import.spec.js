@@ -28,6 +28,9 @@ test('import a list, read availability, download invitations, and the volunteer 
   // In the list, the person whose times could not be read is marked, and has a filter of their own.
   await expect(page.getByRole('row', { name: /Dan Rusu/ }).getByText('Needs a look')).toBeVisible();
   await expect(page.getByRole('row', { name: /Ana Pop/ }).getByText('Times read')).toBeVisible();
+  await expect(page.getByRole('rowheader', { name: /Clear times/ })).toBeVisible();
+  await expect(page.locator('tbody tr').nth(1)).toContainText('Ana Pop');   // the good ones first
+  await expect(page.locator('tbody tr').last()).toContainText('Dan Rusu');  // needs a look at the bottom
   await page.getByRole('button', { name: /Needs a look/ }).click();
   await expect(page.getByRole('row', { name: /Ana Pop/ })).toBeHidden();
 
