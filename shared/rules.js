@@ -176,11 +176,14 @@ export function checkAssign(state, person, shift, now, ignoreId = null) {
   }
   if (!available(person, shift)) warnings.push(`${person.name} said they are not available for this whole shift`);
   else if (unclear(person)) warnings.push(`${person.name} wrote “${person.availText}” about when they are available`);
+  else if (guessed(person)) warnings.push(`${person.name}'s times were read from “${person.availText}” with a guess, and they have not confirmed them yet`);
   return { blocks, warnings };
 }
 
 /** Imported availability is in the person's own words, so someone has to read it until times are set. */
-export const unclear = p => !!p.availText && p.availStart == null && p.availEnd == null;
+export const unclear = p => !!p.availText && !p.availSlots?.length && p.availStart == null && p.availEnd == null;
+/** Times read from what they wrote, where the reader had to fill something in, and nobody has confirmed them. */
+export const guessed = p => p.availStatus === 'assumed' && !!p.availSlots?.length;
 
 export function findClash(state, person, shift, now, ignoreId = null) {
   for (const a of state.assignments) {
@@ -191,8 +194,10 @@ export function findClash(state, person, shift, now, ignoreId = null) {
   return (person.busy || []).find(b => overlaps(b, shift))?.label || null;
 }
 
-export const available = (p, shift) =>
-  (p.availStart == null || p.availStart <= shift.start) && (p.availEnd == null || p.availEnd >= shift.end);
+/** Free for the whole shift: inside one of their time slots when they have several, else inside their from/until. */
+export const available = (p, shift) => (p.availSlots?.length
+  ? p.availSlots.some(s => s.start <= shift.start && s.end >= shift.end)
+  : (p.availStart == null || p.availStart <= shift.start) && (p.availEnd == null || p.availEnd >= shift.end));
 
 export function assignedHours(state, personId) {
   return state.assignments
