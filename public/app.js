@@ -1,5 +1,5 @@
 import { $, html, api, clock, day, span, when, duration, toInput, fromInput, withTimes, toast, openDialog, ask, onSubmit, drawQr, copy, mark, face, gateArt, wireCrowd, cheer, passwordField, wirePassword, address, setBase } from './lib.js';
-import { HOUR, MIN, EARLY, labelOf, shiftStatus, postStatus, byUrgency, buildAlerts, kindOfIncident, checkAssign, candidates, covers, phase, isPresent, isLate, isMissed, isUrgent, dueAt, assignedHours, unclear, toRate } from '/shared/rules.js';
+import { HOUR, MIN, EARLY, labelOf, shiftStatus, postStatus, byUrgency, buildAlerts, kindOfIncident, checkAssign, candidates, covers, phase, isPresent, isLate, isMissed, isUrgent, dueAt, assignedHours, unclear, toRate, replaceReasons } from '/shared/rules.js';
 import { verified } from '/shared/rewards.js';
 import { decode, parseCsv, guessFields, toPeople, FIELDS } from '/shared/csv.js';
 import { applyPage, herePage, passPage, remember } from './volunteer.js';
@@ -246,6 +246,24 @@ async function assign(shiftId, personId, extra = {}) {
   }
   toast(`${person.name} is on ${postOf(shift).name}, ${when(shift.start, shift.end)}`);
   return true;
+}
+
+/**
+ * Replacing someone is not saying they did not come. The organizer says why, choosing from what can be true now:
+ * "did not come" is only offered once they are late. Resolves to { reason, note }, or null when cancelled.
+ */
+function replaceReason(a, shift, next) {
+  const was = byId(S.ev.people, a.personId), list = replaceReasons(a, shift, Date.now());
+  return new Promise(done => {
+    let answer = null;
+    const d = openDialog(html`<h2>Why is ${was.name} replaced?</h2>
+      <p class="hint">${next.name} takes the spot at ${postOf(shift).name}, ${when(shift.start, shift.end)}.</p>
+      <form class="why-form"><fieldset><legend class="sr">Reason</legend>${list.map(([k, label, hint], i) => html`<label class="check choice"><input type="radio" name="reason" value="${k}" ${i ? '' : 'checked'}><span>${label}<span class="opt">${hint}</span></span></label>`)}</fieldset>
+        <label>What happened <span class="opt">optional, kept in the history</span><input name="note" maxlength="120" placeholder="For example: ill, train cancelled"></label>
+        <div class="row end"><button type="button" data-no>Cancel</button><button class="primary" type="submit">Replace ${was.name.split(/\s+/)[0]}</button></div></form>`, { cls: 'small', onClose: () => done(answer) });
+    $('[data-no]', d).onclick = () => d.close();
+    $('form', d).onsubmit = e => { e.preventDefault(); const f = new FormData(e.target); answer = { reason: f.get('reason'), note: f.get('note').trim() }; d.close(); };
+  });
 }
 
 // ---- volunteers ----
@@ -661,7 +679,9 @@ const ACT = {
   },
   choose: async (id, el) => {
     const old = Number(el.dataset.old), shiftId = +el.dataset.shiftId;
-    if (await assign(shiftId, +id, old ? { replaceId: old } : {}) && old) panel?.el.close();
+    if (!old) return assign(shiftId, +id);
+    const why = await replaceReason(byId(S.ev.assignments, old), byId(S.ev.shifts, shiftId), byId(S.ev.people, id));
+    if (why && await assign(shiftId, +id, { replaceId: old, ...why })) panel?.el.close();
   },
   fill: async id => { const r = await api('POST', `/shifts/${id}/fill`); toast(`${plural(r.added, 'person', 'people')} assigned${r.open ? `, ${plural(r.open, 'spot')} still open` : ''}`); },
   unassign: async id => { const p = byId(S.ev.people, byId(S.ev.assignments, id).personId); await api('DELETE', `/assignments/${id}`); toast(`${p.name} removed from the shift`); },

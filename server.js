@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { extname, join, sep } from 'node:path';
 import { openDb } from './db.js';
 import { FILL_MODES, plan, allOptions, pairKey } from './shared/planner.js';
-import { HOUR, EARLY, MIN, SOON, ON_TO_NEXT, URGENT_REASONS, INCIDENT_KINDS, kindOfIncident, checkAssign, candidates, findClash, phase, covers, isPresent, dueAt, urgentShifts, deskCheck } from './shared/rules.js';
+import { HOUR, EARLY, MIN, SOON, ON_TO_NEXT, URGENT_REASONS, INCIDENT_KINDS, kindOfIncident, checkAssign, candidates, findClash, replaceReasons, phase, covers, isPresent, dueAt, urgentShifts, deskCheck } from './shared/rules.js';
 import { progress, ranking, verified, SHOWCASE, STARS } from './shared/rewards.js';
 import { plain } from './shared/csv.js';
 import { MODEL, OPENROUTER_MODEL, askClaude, askOpenRouter, fingerprint, keyOf, parseAll, windowFor, inEvent, zoneOf } from './availability.js';
@@ -595,6 +595,10 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
       need(old.shiftId === shift.id, 'That person is not on this shift');
       need(!old.checkedInAt, 'They have already checked in. Check them out first, then fill the open spot.', 409);
       need(old.personId !== person.id, 'Choose someone else');
+      // Replacing someone does not mean they did not come: the organizer says why, from what can be true right now.
+      const ok = replaceReasons(old, shift, now).map(r => r[0]);
+      need(c.body.reason, 'Say why they are replaced');
+      need(ok.includes(c.body.reason), c.body.reason === 'noshow' ? 'They are not late yet, so nobody can say they did not come' : 'Choose why they are replaced', c.body.reason === 'noshow' ? 409 : 400);
     }
     const { blocks, warnings } = checkAssign(st, person, shift, now, oldId);
     need(!blocks.length, blocks.join('. '), 409);
@@ -605,10 +609,25 @@ export function createApp(db, { publicUrl = '', trustProxy = process.env.TRUST_P
       db.run('DELETE FROM assignments WHERE id = ?', old.id);
       db.log(st.event.id, c.user.name, 'schedule', `moved ${person.name} from ${pick(st.posts, from.postId).name}, ${span(from)} to ${where}`, post.id);
     } else if (c.body.replaceId) {
-      // Once a shift has started, keep the record that the original person never came.
-      if (phase(shift, now) === 'live') db.run('UPDATE assignments SET no_show = 1 WHERE id = ?', old.id);
-      else db.run('DELETE FROM assignments WHERE id = ?', old.id);
-      db.log(st.event.id, c.user.name, 'schedule', `replaced ${pick(st.people, old.personId).name} with ${person.name} at ${where}`, post.id);
+      const was = pick(st.people, old.personId).name, note = String(c.body.note ?? '').trim().slice(0, 120), live = phase(shift, now) === 'live';
+      let why;
+      if (c.body.reason === 'noshow') {
+        // Late and not here: the record that they did not come stays, and counts as a missed shift.
+        db.run('UPDATE assignments SET no_show = 1 WHERE id = ?', old.id);
+        why = 'who did not come';
+      } else if (c.body.reason === 'cant') {
+        // They let the organizers know. Under way, the record stays as an excused absence, which counts against nobody;
+        // before the start the spot is simply freed, and they are not offered this shift again.
+        const text = note || 'Told the organizers they cannot come';
+        if (live) db.run('UPDATE assignments SET no_show = 1, wants_cover = 0, urgent_at = ?, urgent_reason = ?, urgent_by = ? WHERE id = ?', now, text, c.user.name, old.id);
+        else db.run('DELETE FROM assignments WHERE id = ?', old.id);
+        db.run('INSERT OR IGNORE INTO fill_rejections (event_id, sig, at, by) VALUES (?,?,?,?)', st.event.id, pairKey(old.personId, shift.id), now, c.user.name);
+        why = `who cannot come (${text})`;
+      } else {
+        db.run('DELETE FROM assignments WHERE id = ?', old.id);
+        why = `because of a change of plans${note ? ` (${note})` : ''}`;
+      }
+      db.log(st.event.id, c.user.name, 'schedule', `replaced ${was}, ${why}, with ${person.name} at ${where}`, post.id);
     } else {
       db.log(st.event.id, c.user.name, 'schedule', `assigned ${person.name} to ${where}`, post.id);
     }
